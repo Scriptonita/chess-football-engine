@@ -12,8 +12,9 @@ import type { BotAction, BotScript } from './types/bot'
 
 export interface BotTurn {
     /**
-     * Board after each applied action, in order. Never empty: the last state always
-     * has the turn handed over (or holds the goal that ends the turn).
+     * Board after each applied action, in order. The last state always has the
+     * turn handed over (or holds the goal that ends the turn). Empty only when it
+     * was not `side`'s turn to begin with: there is no turn to play.
      */
     states: BoardState[]
     /**
@@ -39,6 +40,11 @@ const samePos = (a: Position, b: Position) => a.x === b.x && a.y === b.y
  *   bot that returns nothing, only illegal actions, or throws still yields the turn.
  */
 export function playBotTurn(bot: Pick<BotScript, 'play'>, board: BoardState, side: Side): BotTurn {
+    // Without this, correctness depended on every bot checking the turn itself:
+    // the shipped ones do and plan nothing, but a scripted bot would have played
+    // one action — with the rival's action points — before the loop noticed.
+    if (board.turn !== side) return { states: [], closedByEndTurn: false, goalScored: null }
+
     let actions: BotAction[]
     try {
         actions = bot.play(board, side)
