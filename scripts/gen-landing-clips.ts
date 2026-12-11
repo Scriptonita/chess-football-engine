@@ -34,8 +34,6 @@ import type { BotAction } from '../src/types/bot'
 interface DemoFrame { pieces: Piece[]; ball: Ball; isGoal?: true }
 interface DemoClip { frames: DemoFrame[] }
 
-const other = (s: Side): Side => (s === 'white' ? 'black' : 'white')
-
 const snapshot = (b: BoardState): DemoFrame => ({
     pieces: b.pieces.map(p => ({ ...p, pos: { ...p.pos } })),
     ball: { ...b.ball },

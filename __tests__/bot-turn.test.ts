@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { playBotTurn } from '../src/bot-turn'
+import { getValidMoves } from '../src/game-logic'
 import { CHAMPIONSHIP_ROSTER, STARTER_BOT, getBotById, TIERS } from '../src/bot-engine'
 import { getInitialBoardState } from '../src/initial-board'
 import type { BotAction } from '../src/types/bot'
@@ -131,6 +132,17 @@ describe('playBotTurn', () => {
             expect(turn.states[0].turn).toBe('black')
             expect(turn.closedByEndTurn).toBe(true)
         }
+    })
+
+    it("plays nothing when it is not the bot's turn, even for a bot that does not check", () => {
+        // White to move; the bot plays black and plans a legal move of its own knight.
+        // Unguarded, that move was applied — spending white's action points.
+        const board = getInitialBoardState('white')
+        const knight = board.pieces.find((p) => p.side === 'black' && p.type === 'knight')!
+        const to = getValidMoves(knight, board)[0]
+        expect(to).toBeDefined()
+        const turn = playBotTurn(scripted([{ type: 'move', pieceId: knight.id, to }]), board, 'black')
+        expect(turn).toEqual({ states: [], closedByEndTurn: false, goalScored: null })
     })
 
     it('never mutates the input board', () => {

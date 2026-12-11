@@ -221,6 +221,22 @@ function checkGoal(boardState: BoardState): Side | null
 
 Returns which side just scored, or `null` if no goal occurred. A goal is detected when `boardState.lastMove.type === 'goal'`.
 
+#### `resolveGoal(boardState, targetGoals, options?)`
+
+Converts a pending goal from `applyPass` or `playBotTurn` into a version 1
+`GoalTransition`. The target must be an integer from 1 through 10. The result
+includes the scorer, the score before the goal (`sourceScore`), a `status` of
+`'kickoff'` or `'finished'`, and the resulting `boardState`. The kickoff goes to
+the opponent with the match's configured action points. If an old board lacks
+`maxActionPoints`, the optional `fallbackMaxActionPoints` supplies it and defaults to 5.
+
+The engine returns `null` for ordinary moves and boards that already include
+the final score. Pending goals saved by earlier versions use the same format as
+new goals. A consumer persisting the result must condition the write on the
+match revision or compare the current score with `sourceScore` within that
+match. Reprocessing an old snapshot computes the same result and leaves that
+write condition to the caller. Use the resulting board's score in the UI.
+
 ---
 
 ### Engine (state transitions)
@@ -232,14 +248,18 @@ import {
 import type { MoveResult, PassResult } from '@scriptonita/chess-football-engine'
 ```
 
-All functions are **pure**: they receive a `BoardState` and return a new one without mutating the input.
+Transitions return new state without mutating the input. Supply a millisecond
+timestamp `at` to reproduce an action and any offside it causes. Existing
+callers can omit the timestamp for `Date.now()`. A manual end turn that does
+not create an offside retains the previous `lastMove`. Persisted boards keep
+their existing `lastMove` and `moveHistory` shapes.
 
 > These functions do **not** validate legality. Always call `getValidMoves` / `getValidPasses` first and only pass legal targets.
 
-#### `applyMove(boardState, pieceId, to)`
+#### `applyMove(boardState, pieceId, to, at?)`
 
 ```ts
-function applyMove(boardState: BoardState, pieceId: string, to: Position): MoveResult
+function applyMove(boardState: BoardState, pieceId: string, to: Position, at?: number): MoveResult
 
 type MoveResult = {
   boardState: BoardState
@@ -255,10 +275,10 @@ Moves a piece to `to`. Handles:
 - **AP management** — decrements `actionPoints`; ends the turn and switches `turn` when AP reaches 0.
 - **King possession penalty** — if the King ends a turn still holding the ball a first time, `kingMustRelease` is set for the next turn; on the second consecutive offence the ball is auto-released.
 
-#### `applyPass(boardState, to)`
+#### `applyPass(boardState, to, at?)`
 
 ```ts
-function applyPass(boardState: BoardState, to: Position): PassResult
+function applyPass(boardState: BoardState, to: Position, at?: number): PassResult
 
 type PassResult = {
   boardState: BoardState
@@ -274,10 +294,10 @@ Passes the ball from the current holder toward `to`. Handles:
 - **Normal pass** — ball lands at `to`; if a teammate is there they become the new holder.
 - **King release rule** — when the King passes the ball, `keeperBlockedId` is set so the King cannot receive it back until the opponent touches it.
 
-#### `applyEndTurn(boardState)`
+#### `applyEndTurn(boardState, at?)`
 
 ```ts
-function applyEndTurn(boardState: BoardState): BoardState
+function applyEndTurn(boardState: BoardState, at?: number): BoardState
 ```
 
 Manually ends the current side's turn. Resets `actionPoints` to `maxActionPoints` (default 5), increments `turnNumber`, resets `hasMovedThisTurn` on all pieces, and enforces the King possession penalty if applicable.
@@ -364,14 +384,18 @@ The opponent for a player's first match: `'starter-rookie'` (Canterano), plain
 canonical and stable. `getBotById(id)` resolves the starter bot or any roster bot
 (`null` when unknown).
 
-#### `playBotTurn(bot, board, side)`
+#### `playBotTurn(bot, board, side, clock?)`
 
 Runs one bot turn and returns `{ states, closedByEndTurn, goalScored }`: the board
 after each applied action. Illegal actions are dropped (`applyMove` / `applyPass` do
 not validate), the turn is cut on a goal or a forced turn end, and it is ended if it
 is still the bot's once the plan runs out. `closedByEndTurn` tells a replay that the
-last state is a bare end-of-turn with nothing to show. Apps replay `states`; they
-never apply bot actions themselves.
+last state is a bare end-of-turn with nothing to show. A request on the other
+side's turn returns an empty `states` array and leaves the board untouched.
+On the bot's own turn, an empty or illegal plan passes control to the opponent.
+Apps replay `states` and apply `resolveGoal` to settle the last state when
+`goalScored` is present. To replay event times, pass a clock function that gives
+the same value for each corresponding applied action in the turn.
 
 #### `makeTier(tier, seed?)`
 

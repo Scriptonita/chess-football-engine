@@ -1,6 +1,6 @@
 {
   "name": "@scriptonita/chess-football-engine",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Canonical code implementation of the Chess.Football rules engine. Pure and framework-agnostic.",
   "type": "module",
   "license": "MIT",
@@ -27,6 +27,7 @@
   },
   "scripts": {
     "build": "tsup",
+    "lint": "eslint --max-warnings 0 src __tests__ scripts *.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -38,9 +39,12 @@
     "prepublishOnly": "npm test && npm run build"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
     "tsup": "^8.5.0",
     "tsx": "^4.22.4",
     "typescript": "^5.7.0",
+    "typescript-eslint": "^8.75.0",
     "vitest": "^4.1.4"
   }
 }

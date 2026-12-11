@@ -14,6 +14,7 @@ export * from './game-logic'
 
 // Game engine (state transitions)
 export * from './game-engine'
+export * from './goal-transition'
 
 // Canonical initial board (single source of truth for the kickoff position)
 export * from './initial-board'

@@ -12,8 +12,9 @@ import type { BotAction, BotScript } from './types/bot'
 
 export interface BotTurn {
     /**
-     * Board after each applied action, in order. Never empty: the last state always
-     * has the turn handed over (or holds the goal that ends the turn).
+     * Board after each applied action, in order. The last state always has the
+     * turn handed over (or holds the goal that ends the turn). Empty only when it
+     * was not `side`'s turn to begin with: there is no turn to play.
      */
     states: BoardState[]
     /**
@@ -28,8 +29,8 @@ export interface BotTurn {
 const samePos = (a: Position, b: Position) => a.x === b.x && a.y === b.y
 
 /**
- * Pure function: runs `bot` for one turn as `side` on `board` and returns every
- * resulting state.
+ * Runs `bot` for one turn as `side` on `board` and returns every resulting state.
+ * Inject `clock` for reproducible event times with the same bot actions.
  *
  * - `applyMove` / `applyPass` do not validate legality, so every action is gated by
  *   the same rules a human is bound to; illegal actions are dropped, not applied.
@@ -38,7 +39,17 @@ const samePos = (a: Position, b: Position) => a.x === b.x && a.y === b.y
  * - If the turn is still the bot's once the plan is exhausted, it is ended — so a
  *   bot that returns nothing, only illegal actions, or throws still yields the turn.
  */
-export function playBotTurn(bot: Pick<BotScript, 'play'>, board: BoardState, side: Side): BotTurn {
+export function playBotTurn(
+    bot: Pick<BotScript, 'play'>,
+    board: BoardState,
+    side: Side,
+    clock: () => number = Date.now,
+): BotTurn {
+    // Without this, correctness depended on every bot checking the turn itself:
+    // the shipped ones do and plan nothing, but a scripted bot would have played
+    // one action — with the rival's action points — before the loop noticed.
+    if (board.turn !== side) return { states: [], closedByEndTurn: false, goalScored: null }
+
     let actions: BotAction[]
     try {
         actions = bot.play(board, side)
@@ -60,13 +71,13 @@ export function playBotTurn(bot: Pick<BotScript, 'play'>, board: BoardState, sid
             const piece = state.pieces.find((p) => p.id === action.pieceId && p.side === side)
             if (!piece || piece.hasMovedThisTurn) continue
             if (!getValidMoves(piece, state).some((m) => samePos(m, to))) continue
-            state = applyMove(state, piece.id, to).boardState
+            state = applyMove(state, piece.id, to, clock()).boardState
             states.push(state)
         } else {
             const holder = state.pieces.find((p) => p.id === state.ball.holderId && p.side === side)
             if (!holder || (action.pieceId && action.pieceId !== holder.id)) continue
             if (!getValidPasses(holder, state).some((m) => samePos(m, to))) continue
-            const result = applyPass(state, to)
+            const result = applyPass(state, to, clock())
             state = result.boardState
             states.push(state)
             if (result.goalScored) {
@@ -80,7 +91,7 @@ export function playBotTurn(bot: Pick<BotScript, 'play'>, board: BoardState, sid
 
     let closedByEndTurn = false
     if (!goalScored && state.turn === side) {
-        state = applyEndTurn(state)
+        state = applyEndTurn(state, clock())
         states.push(state)
         closedByEndTurn = true
     }
