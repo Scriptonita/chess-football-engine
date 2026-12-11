@@ -112,7 +112,14 @@ type OffsideResult = {
  *
  * Runs at every turn-end, AFTER the king-release flags, on the resolved ball.
  */
-function applyOffsideAtTurnEnd(departingSide: Side, pieces: Piece[], ball: Ball, turnNumber: number, keeperBlockedId: string | undefined): OffsideResult {
+function applyOffsideAtTurnEnd(
+    departingSide: Side,
+    pieces: Piece[],
+    ball: Ball,
+    turnNumber: number,
+    keeperBlockedId: string | undefined,
+    at?: number,
+): OffsideResult {
     if (!ball.holderId) return { ball, offsidePieceId: null, entry: null, keeperBlockedId }
 
     const holder = pieces.find(p => p.id === ball.holderId)
@@ -138,7 +145,7 @@ function applyOffsideAtTurnEnd(departingSide: Side, pieces: Piece[], ball: Ball,
             pieceSide: holder.side,
             from: { ...holder.pos },
             to: { ...rivalKing.pos },
-            at: Date.now(),
+            at: at ?? Date.now(),
             turnNumber,
         },
     }
@@ -164,11 +171,11 @@ export type MoveResult = {
 }
 
 /**
- * Pure function: applies a piece move to the board state.
+ * Applies a piece move to the board state. Supply `at` to replay the same event time.
  * Handles tackles, ball capture on path, and ball conduction.
  * Does NOT validate that the move is legal — call getValidMoves first.
  */
-export function applyMove(boardState: BoardState, pieceId: string, to: Position): MoveResult {
+export function applyMove(boardState: BoardState, pieceId: string, to: Position, at = Date.now()): MoveResult {
     const piece = boardState.pieces.find(p => p.id === pieceId)!
     let ball: Ball = { ...boardState.ball }
     let moveType: 'move' | 'tackle' = 'move'
@@ -254,7 +261,6 @@ export function applyMove(boardState: BoardState, pieceId: string, to: Position)
         ? computeKingTurnEndFlags(boardState.kingMustRelease, keeperBlockedId, boardState.turn, newPieces, ball)
         : { ball, kingMustRelease: boardState.kingMustRelease, keeperBlockedId }
 
-    const now = Date.now()
     const turnNumber = boardState.turnNumber ?? 1
     const historyEntry: MoveHistoryEntry = {
         type: moveType,
@@ -262,12 +268,12 @@ export function applyMove(boardState: BoardState, pieceId: string, to: Position)
         pieceSide: piece.side,
         from: piece.pos,
         to,
-        at: now,
+        at,
         turnNumber,
     }
 
     const offside = isTurnOver
-        ? applyOffsideAtTurnEnd(boardState.turn, newPieces, kingFlags.ball, turnNumber, kingFlags.keeperBlockedId)
+        ? applyOffsideAtTurnEnd(boardState.turn, newPieces, kingFlags.ball, turnNumber, kingFlags.keeperBlockedId, at)
         : { ball: kingFlags.ball, offsidePieceId: null, entry: null, keeperBlockedId: kingFlags.keeperBlockedId }
 
     let moveHistory = appendHistory(boardState.moveHistory, historyEntry)
@@ -286,7 +292,7 @@ export function applyMove(boardState: BoardState, pieceId: string, to: Position)
             keeperBlockedId: offside.keeperBlockedId,
             lastMove: offside.entry
                 ? { type: 'offside', from: offside.entry.from, to: offside.entry.to, playerId: offside.offsidePieceId!, at: offside.entry.at }
-                : { type: moveType, from: piece.pos, to, playerId: piece.id, at: now },
+                : { type: moveType, from: piece.pos, to, playerId: piece.id, at },
             moveHistory,
         },
     }
@@ -303,11 +309,11 @@ export type PassResult = {
 }
 
 /**
- * Pure function: applies a ball pass to the board state.
+ * Applies a ball pass to the board state. Supply `at` to replay the same event time.
  * Handles goal detection (ball hits rival king), interception, and forced turn end.
  * Does NOT validate that the pass is legal — call getValidPasses first.
  */
-export function applyPass(boardState: BoardState, to: Position): PassResult {
+export function applyPass(boardState: BoardState, to: Position, at = Date.now()): PassResult {
     const holder = boardState.pieces.find(p => p.id === boardState.ball.holderId)!
     let ball: Ball = { ...boardState.ball }
     let forcedTurnEnd = false
@@ -376,7 +382,6 @@ export function applyPass(boardState: BoardState, to: Position): PassResult {
     if (goalScored) lastMoveType = 'goal'
     else if (forcedTurnEnd) lastMoveType = 'interception'
 
-    const now = Date.now()
     const turnNumber = boardState.turnNumber ?? 1
     const historyEntry: MoveHistoryEntry = {
         type: lastMoveType,
@@ -384,12 +389,12 @@ export function applyPass(boardState: BoardState, to: Position): PassResult {
         pieceSide: holder.side,
         from: holder.pos,
         to: ball.pos,
-        at: now,
+        at,
         turnNumber,
     }
 
     const offside = isTurnOver
-        ? applyOffsideAtTurnEnd(boardState.turn, boardState.pieces, kingFlags.ball, turnNumber, kingFlags.keeperBlockedId)
+        ? applyOffsideAtTurnEnd(boardState.turn, boardState.pieces, kingFlags.ball, turnNumber, kingFlags.keeperBlockedId, at)
         : { ball: kingFlags.ball, offsidePieceId: null, entry: null, keeperBlockedId: kingFlags.keeperBlockedId }
 
     let moveHistory = appendHistory(boardState.moveHistory, historyEntry)
@@ -411,7 +416,7 @@ export function applyPass(boardState: BoardState, to: Position): PassResult {
             keeperBlockedId: offside.keeperBlockedId,
             lastMove: offside.entry
                 ? { type: 'offside', from: offside.entry.from, to: offside.entry.to, playerId: offside.offsidePieceId!, at: offside.entry.at }
-                : { type: lastMoveType, from: holder.pos, to: ball.pos, playerId: holder.id, at: now },
+                : { type: lastMoveType, from: holder.pos, to: ball.pos, playerId: holder.id, at },
             moveHistory,
         },
     }
@@ -422,9 +427,9 @@ export function applyPass(boardState: BoardState, to: Position): PassResult {
 // ─────────────────────────────────────────────────────────
 
 /**
- * Pure function: manually ends the current turn, passing control to the opponent.
+ * Manually ends the current turn. Supply `at` to replay an offside event at the same time.
  */
-export function applyEndTurn(boardState: BoardState): BoardState {
+export function applyEndTurn(boardState: BoardState, at?: number): BoardState {
     const kingFlags = computeKingTurnEndFlags(
         boardState.kingMustRelease,
         boardState.keeperBlockedId,
@@ -433,7 +438,7 @@ export function applyEndTurn(boardState: BoardState): BoardState {
         boardState.ball,
     )
     const turnNumber = boardState.turnNumber ?? 1
-    const offside = applyOffsideAtTurnEnd(boardState.turn, boardState.pieces, kingFlags.ball, turnNumber, kingFlags.keeperBlockedId)
+    const offside = applyOffsideAtTurnEnd(boardState.turn, boardState.pieces, kingFlags.ball, turnNumber, kingFlags.keeperBlockedId, at)
     return {
         ...boardState,
         turn: nextSide(boardState.turn),

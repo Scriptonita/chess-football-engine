@@ -15,7 +15,6 @@ const fmt = (p: { x: number; y: number }) => `(${p.x},${p.y})`
 
 /** Can `side` carry/tackle/grab then directly shoot the rival king (1 extra move + shoot)? */
 function moveThenShoot(state: BoardState, side: Side): boolean {
-    const rivalKing = state.pieces.find(p => p.type === 'king' && p.side !== side)!
     const holder = state.pieces.find(p => p.id === state.ball.holderId)
     const shoots = (s: BoardState): boolean => {
         const h = s.pieces.find(p => p.id === s.ball.holderId)
@@ -30,7 +29,6 @@ function moveThenShoot(state: BoardState, side: Side): boolean {
 
 function looseGrabbable(state: BoardState, side: Side): boolean {
     if (state.ball.holderId) return false
-    const ball = state.ball.pos
     for (const p of state.pieces) {
         if (p.side !== side || p.type === 'king') continue
         for (const m of getValidMoves(p, state)) {
