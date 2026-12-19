@@ -5,10 +5,9 @@
 // re-implemented by every app, and the copies drifted. This is the single
 // implementation: apps replay `states` and never apply bot actions themselves.
 
-import { getValidMoves, getValidPasses, checkGoal } from './game-logic'
-import { applyMove, applyPass, applyEndTurn } from './game-engine'
-import type { BoardState, Position, Side } from './types/game'
-import type { BotAction, BotScript } from './types/bot'
+import { runBotTurn } from './bot-turn-core'
+import type { BoardState, Side } from './types/game'
+import type { BotScript } from './types/bot'
 
 export interface BotTurn {
     /**
@@ -25,8 +24,6 @@ export interface BotTurn {
     /** Side that scored during this turn, or null. */
     goalScored: Side | null
 }
-
-const samePos = (a: Position, b: Position) => a.x === b.x && a.y === b.y
 
 /**
  * Runs `bot` for one turn as `side` on `board` and returns every resulting state.
@@ -45,56 +42,6 @@ export function playBotTurn(
     side: Side,
     clock: () => number = Date.now,
 ): BotTurn {
-    // Without this, correctness depended on every bot checking the turn itself:
-    // the shipped ones do and plan nothing, but a scripted bot would have played
-    // one action — with the rival's action points — before the loop noticed.
-    if (board.turn !== side) return { states: [], closedByEndTurn: false, goalScored: null }
-
-    let actions: BotAction[]
-    try {
-        actions = bot.play(board, side)
-    } catch {
-        actions = []
-    }
-
-    const states: BoardState[] = []
-    let state = board
-    let goalScored: Side | null = null
-
-    for (const action of actions) {
-        if (action.type === 'end_turn') break
-
-        const to = action.to
-        if (!to) continue
-
-        if (action.type === 'move') {
-            const piece = state.pieces.find((p) => p.id === action.pieceId && p.side === side)
-            if (!piece || piece.hasMovedThisTurn) continue
-            if (!getValidMoves(piece, state).some((m) => samePos(m, to))) continue
-            state = applyMove(state, piece.id, to, clock()).boardState
-            states.push(state)
-        } else {
-            const holder = state.pieces.find((p) => p.id === state.ball.holderId && p.side === side)
-            if (!holder || (action.pieceId && action.pieceId !== holder.id)) continue
-            if (!getValidPasses(holder, state).some((m) => samePos(m, to))) continue
-            const result = applyPass(state, to, clock())
-            state = result.boardState
-            states.push(state)
-            if (result.goalScored) {
-                goalScored = checkGoal(state)
-                break
-            }
-        }
-
-        if (state.turn !== side) break
-    }
-
-    let closedByEndTurn = false
-    if (!goalScored && state.turn === side) {
-        state = applyEndTurn(state, clock())
-        states.push(state)
-        closedByEndTurn = true
-    }
-
+    const { states, closedByEndTurn, goalScored } = runBotTurn(bot, board, side, clock)
     return { states, closedByEndTurn, goalScored }
 }
