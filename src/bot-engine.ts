@@ -93,34 +93,40 @@ export type TierName = keyof typeof TIERS
 
 // ── Evaluation ────────────────────────────────────────────────────────────────
 
-function immediateGoal(board: BoardState, side: Side): { to: { x: number; y: number }; pieceId: string } | null {
+interface GoalShot { to: Position; pieceId: string }
+
+// Boards are immutable, so the answer for a given board object never changes. The
+// same object is asked several times per decision (play, combo finder, root of the
+// search, evaluate and candidateScore on one candidate state).
+const goalCache = new WeakMap<BoardState, Partial<Record<Side, GoalShot | null>>>()
+
+function immediateGoal(board: BoardState, side: Side): GoalShot | null {
+  const cached = goalCache.get(board)
+  if (cached && side in cached) return cached[side]!
+  let shot: GoalShot | null = null
   const holder = board.pieces.find((p) => p.id === board.ball.holderId)
-  if (!holder || holder.side !== side) return null
-  for (const t of getValidPasses(holder, board)) {
-    if (applyPass(board, t).goalScored) return { to: t, pieceId: holder.id }
+  if (holder && holder.side === side) {
+    for (const t of getValidPasses(holder, board)) {
+      if (applyPass(board, t).goalScored) { shot = { to: t, pieceId: holder.id }; break }
+    }
   }
-  return null
+  if (cached) cached[side] = shot
+  else goalCache.set(board, { [side]: shot })
+  return shot
 }
 
+/**
+ * Linear pieces of `side` that could score from where they stand if they got the
+ * ball: well-placed receivers, not the holder's own shot (immediateGoal covers that).
+ * Knights are counted by knightThreats with their own weight.
+ */
 function shootingThreats(board: BoardState, side: Side): number {
   const rivalKing = board.pieces.find((p) => p.type === 'king' && p.side !== side)
   if (!rivalKing) return 0
   let n = 0
   for (const p of board.pieces) {
-    if (p.side !== side || p.type === 'king') continue
-    const aligned =
-      p.pos.x === rivalKing.pos.x ||
-      p.pos.y === rivalKing.pos.y ||
-      Math.abs(rivalKing.pos.x - p.pos.x) === Math.abs(rivalKing.pos.y - p.pos.y)
-    if (!aligned) continue
-    const dx = Math.sign(rivalKing.pos.x - p.pos.x)
-    const dy = Math.sign(rivalKing.pos.y - p.pos.y)
-    let cx = p.pos.x + dx, cy = p.pos.y + dy, clear = true
-    while (!(cx === rivalKing.pos.x && cy === rivalKing.pos.y)) {
-      if (board.pieces.some((q) => q.pos.x === cx && q.pos.y === cy)) { clear = false; break }
-      cx += dx; cy += dy
-    }
-    if (clear) n++
+    if (p.side !== side || p.type === 'king' || p.type === 'knight') continue
+    if (hasCleanShot(board, p, p.pos, rivalKing)) n++
   }
   return n
 }
@@ -298,14 +304,30 @@ function hasCleanShot(board: BoardState, shooter: Piece, from: Position, king: P
 function countGoalThreats(board: BoardState, you: Side, cap: number): number {
   const king = board.pieces.find((p) => p.type === 'king' && p.side !== you)
   if (!king) return 0
+  // Every route below costs two actions. The one-action shot is immediateGoal's job.
+  const ap = board.turn === you ? board.actionPoints : (board.maxActionPoints ?? 5)
+  if (ap < 2) return 0
   let n = 0
   const holder = board.pieces.find((p) => p.id === board.ball.holderId)
+  const shootsAfterMove = (pieceId: string, to: Position) => {
+    const nb = applyMove(board, pieceId, to).boardState
+    return nb.turn === you && !!immediateGoal(nb, you)
+  }
 
-  if (holder && holder.side === you && holder.type !== 'king') {
+  if (holder && holder.side === you && holder.type === 'king') {
+    // king feeds an adjacent teammate who shoots first time
+    for (const to of getValidPasses(holder, board)) {
+      const mate = board.pieces.find((p) => p.side === you && p.type !== 'king' && p.pos.x === to.x && p.pos.y === to.y)
+      if (mate && hasCleanShot(board, mate, mate.pos, king) && ++n >= cap) return n
+    }
+    return n
+  }
+
+  if (holder && holder.side === you) {
     // carry → shoot
     for (const to of getValidMoves(holder, board)) {
       if (!hasCleanShot(board, holder, to, king)) continue
-      if (immediateGoal(applyMove(board, holder.id, to).boardState, you) && ++n >= cap) return n
+      if (shootsAfterMove(holder.id, to) && ++n >= cap) return n
     }
     // pass → receiver shoots at once (receiver aligned with a clean lane, and the pass
     // itself is not intercepted by one of OUR pieces before it reaches the receiver)
@@ -332,7 +354,7 @@ function countGoalThreats(board: BoardState, you: Side, cap: number): number {
       if (p.side !== you || p.type === 'king') continue
       if (!hasCleanShot(board, p, holder.pos, king)) continue
       if (!getValidMoves(p, board).some((m) => m.x === holder.pos.x && m.y === holder.pos.y)) continue
-      if (immediateGoal(applyMove(board, p.id, holder.pos).boardState, you) && ++n >= cap) return n
+      if (shootsAfterMove(p.id, holder.pos) && ++n >= cap) return n
     }
     return n
   }
@@ -344,7 +366,7 @@ function countGoalThreats(board: BoardState, you: Side, cap: number): number {
       for (const to of getValidMoves(p, board)) {
         if (!hasCleanShot(board, p, to, king)) continue
         const nb = applyMove(board, p.id, to).boardState
-        if (nb.ball.holderId === p.id && immediateGoal(nb, you)) { if (++n >= cap) return n; break }
+        if (nb.turn === you && nb.ball.holderId === p.id && immediateGoal(nb, you)) { if (++n >= cap) return n; break }
       }
     }
   }
@@ -453,7 +475,9 @@ function findScoringCombo(board: BoardState, side: Side): BotAction[] | null {
       if (r.goalScored || r.forcedTurnEnd || r.boardState.turn !== side) continue
       const nb1 = r.boardState
       const newHolder = nb1.pieces.find((p) => p.id === nb1.ball.holderId)
-      if (!newHolder || newHolder.side !== side || newHolder.type === 'king') continue
+      // getValidMoves is geometric only: a receiver that already moved this turn may
+      // still pass (covered by the 2-step branch above) but cannot carry again.
+      if (!newHolder || newHolder.side !== side || newHolder.type === 'king' || newHolder.hasMovedThisTurn) continue
       for (const moveTo of getValidMoves(newHolder, nb1)) {
         const nb2 = applyMove(nb1, newHolder.id, moveTo).boardState
         if (nb2.turn !== side) continue
@@ -475,7 +499,9 @@ const GOAL_VALUE = 100000
 
 // `after` = board state once this whole turn is played out (opponent to move), so the
 // adversarial layer can recurse into the opponent's reply. `scored` = this turn scores.
-interface Plan { actions: BotAction[]; score: number; after: BoardState; scored: boolean }
+// `bonus` is the small "did something" tie-breaker folded into `score`; `score - bonus`
+// is what the resulting position is worth.
+interface Plan { actions: BotAction[]; score: number; bonus: number; after: BoardState; scored: boolean }
 interface Node  { state: BoardState; actions: BotAction[]; score: number }
 
 /**
@@ -489,20 +515,25 @@ interface Node  { state: BoardState; actions: BotAction[]; score: number }
 function stateKey(s: BoardState): string {
   let k = s.turn === 'white' ? 'w' : 'b'
   for (const p of s.pieces) k += `|${p.pos.x},${p.pos.y}${p.hasMovedThisTurn ? 'm' : ''}`
-  return `${k}#${s.ball.pos.x},${s.ball.pos.y},${s.ball.holderId ?? '-'}#${s.actionPoints}`
+  // The flags change what the position allows (a blocked keeper cannot be fed, a
+  // warned king loses the ball), so equal squares with different flags are different.
+  return `${k}#${s.ball.pos.x},${s.ball.pos.y},${s.ball.holderId ?? '-'}#${s.actionPoints}#${s.keeperBlockedId ?? ''},${s.kingMustRelease ?? ''}`
 }
 
 function searchPlans(board: BoardState, side: Side, cfg: BotConfig, bias: EvalBias): Plan[] {
   const apBudget = Math.min(board.actionPoints, cfg.depth)
   const endState = applyEndTurn(board)
   // Deduped by outcome: permutations of one move-set collapse to the best-scored copy.
+  // Same resulting position = same value, so the SHORTER sequence wins: a pass there
+  // and back collapses into simply ending the turn.
   const plansByKey = new Map<string, Plan>()
   const addPlan = (p: Plan) => {
     const key = stateKey(p.after)
     const prev = plansByKey.get(key)
-    if (!prev || p.score > prev.score) plansByKey.set(key, p)
+    const value = p.score - p.bonus, prevValue = prev ? prev.score - prev.bonus : -Infinity
+    if (!prev || value > prevValue || (value === prevValue && p.actions.length < prev.actions.length)) plansByKey.set(key, p)
   }
-  addPlan({ actions: [{ type: 'end_turn' }], score: candidateScore(endState, side, cfg, bias), after: endState, scored: false })
+  addPlan({ actions: [{ type: 'end_turn' }], score: candidateScore(endState, side, cfg, bias), bonus: 0, after: endState, scored: false })
   let frontier: Node[] = [{ state: board, actions: [], score: 0 }]
 
   for (let depth = 0; depth < apBudget; depth++) {
@@ -513,16 +544,18 @@ function searchPlans(board: BoardState, side: Side, cfg: BotConfig, bias: EvalBi
       if (goal) {
         const r = applyPass(node.state, goal.to)
         const actions: BotAction[] = [...node.actions, { type: 'pass', pieceId: goal.pieceId, to: goal.to }]
-        addPlan({ actions, score: GOAL_VALUE, after: r.boardState, scored: true })
+        addPlan({ actions, score: GOAL_VALUE, bonus: 0, after: r.boardState, scored: true })
         continue
       }
       for (const c of topCandidates(node.state, side, cfg.beamWidth, bias)) {
         const actions: BotAction[] = [...node.actions, c.action]
         const after = c.next.turn === side ? applyEndTurn(c.next) : c.next
-        // Tiny bonus per AP used so a useful longer plan breaks ties over end_turn —
-        // kept small so the engine won't shuffle pieces into danger just to spend AP.
-        const score = candidateScore(after, side, cfg, bias) + actions.length * 2
-        addPlan({ actions, score, after, scored: false })
+        // Tiny flat bonus so a plan that does something breaks ties over end_turn. Flat,
+        // not per action: a longer sequence reaching an equal position (a detour through
+        // the king, a pass there and back) must not outrank the direct one.
+        const bonus = 2
+        const score = candidateScore(after, side, cfg, bias) + bonus
+        addPlan({ actions, score, bonus, after, scored: false })
         if (c.next.turn !== side) continue
         const key = stateKey(c.next)
         const prev = next.get(key)
@@ -657,7 +690,35 @@ function boardHash(board: BoardState): number {
   return h >>> 0
 }
 
-function selectPlan(plans: Plan[], cfg: BotConfig, rng: () => number): Plan {
+/** Minimum edge (eval points) for an alternative to count as clearly better than waiting. */
+const IDLE_MARGIN = 10
+
+/**
+ * The plans a bot may pick at all, by deliberate choice or by mistake. Difficulty lives
+ * in how many options are seen and how far ahead; even the weakest bot does not:
+ *  - hand the rival a one-pass goal when some option avoids it (if none does, only the
+ *    most resistant options remain), nor
+ *  - pass its whole turn when some option is clearly better than waiting.
+ * Waiting stays available whenever it is competitive, e.g. to keep a screen in place.
+ */
+function admissiblePlans(plans: Plan[], side: Side): Plan[] {
+  const you = opp(side)
+  const concedes = (p: Plan) => !p.scored && p.after.turn === you && !!immediateGoal(p.after, you)
+  let pool = plans.filter((p) => !concedes(p))
+  if (pool.length === 0) {
+    const best = Math.max(...plans.map((p) => p.score))
+    return plans.filter((p) => p.score >= best - 1e-6)
+  }
+  const idle = pool.find((p) => p.actions.length === 1 && p.actions[0].type === 'end_turn')
+  if (idle) {
+    const idleValue = idle.score - idle.bonus
+    if (pool.some((p) => p !== idle && p.score - p.bonus > idleValue + IDLE_MARGIN)) pool = pool.filter((p) => p !== idle)
+  }
+  return pool
+}
+
+function selectPlan(all: Plan[], side: Side, cfg: BotConfig, rng: () => number): Plan {
+  const plans = admissiblePlans(all, side)
   if (plans.length === 1) return plans[0]
   const maxScore = Math.max(...plans.map((p) => p.score))
   if (cfg.mistakeProb > 0 && rng() < cfg.mistakeProb) return plans[Math.floor(rng() * plans.length)]
@@ -679,15 +740,21 @@ function buildPlay(cfg: BotConfig, bias: EvalBias, seed: number): (board: BoardS
   return (board, botSide) => {
     try {
       const rng = mulberry32((boardHash(board) ^ seed ^ (moveCounter++ * 0x85ebca6b)) >>> 0)
+      // A goal with the ball already at our feet is never left to chance or to the
+      // search depth: every level, the beginner included, understands the objective.
+      const direct = immediateGoal(board, botSide)
+      if (direct) return [{ type: 'pass', pieceId: direct.pieceId, to: direct.to }]
       if (cfg.combos) {
+        // A two-action goal the generator announces is always played; the plausible slip
+        // is overlooking the three-action continuation.
         const combo = findScoringCombo(board, botSide)
-        if (combo && !(cfg.mistakeProb > 0 && rng() < cfg.mistakeProb)) return combo
+        if (combo && (combo.length <= 2 || !(cfg.mistakeProb > 0 && rng() < cfg.mistakeProb))) return combo
       }
       const plans = (cfg.lookahead ?? 0) >= 1
         ? searchPlansDefended(board, botSide, cfg, bias)
         : searchPlans(board, botSide, cfg, bias)
       if (plans.length === 0) return [{ type: 'end_turn' }]
-      const chosen = selectPlan(plans, cfg, rng).actions
+      const chosen = selectPlan(plans, botSide, cfg, rng).actions
       return chosen.length > 0 ? chosen : [{ type: 'end_turn' }]
     } catch {
       return [{ type: 'end_turn' }]
@@ -783,14 +850,6 @@ export function createBot(
 export const makeTier = (tier: TierName, seed?: number): ChampionBot =>
   createBot(tier, tier[0].toUpperCase() + tier.slice(1), TIERS[tier], {}, seed)
 
-/**
- * Internal functions exposed for the self-play diagnosis scripts ONLY
- * (scripts/self-play, scripts/trace.ts). Not part of the stable public API.
- */
-export const __internals = {
-  evaluate, candidateScore, searchPlans, searchPlansDefended,
-  findScoringCombo, attackerForcesGoal, immediateGoal, defenceCfg,
-} as const
 
 // ── Championship roster ───────────────────────────────────────────────────────
 
@@ -828,13 +887,15 @@ export const __internals = {
  * the whole product — apps must never mint their own. They are persisted (Supabase
  * `script_id`, tournament localStorage, public URL slugs), so they are STABLE FOREVER.
  */
-export const CHAMPIONSHIP_ROSTER: readonly ChampionBot[] = [
+interface ProfileSpec { persona: BotPersona; config?: Partial<BotConfig>; bias?: EvalBias }
+
+const ROSTER_SPECS: readonly ProfileSpec[] = [
   // 1 — Floor (Round of 16): the MINIMUM championship level. Pure `expert` tier, NO
   // eval bias: post-dedupe the beam follows the eval faithfully and even a mild
   // aggressive bias (shooting +15) drops it well below the floor (50% → 21–31% vs the
   // legacy baseline). Its temp-3 play is already direct and shoot-first.
-  createChampionBot(
-    {
+  {
+    persona: {
       id:          'striker-direct',
       name:        'Ariete',
       description: 'Agresivo y directo. Busca el gol antes que la posesión.',
@@ -843,12 +904,12 @@ export const CHAMPIONSHIP_ROSTER: readonly ChampionBot[] = [
       badgeName:   'Vencedor del Ariete',
       badgeIcon:   'zap',
     },
-  ),
+  },
 
   // 2 — Quarterfinal: "expert+" — wider beam than the floor (still lookahead 1).
   // 90% vs the floor (8W 2D 0L, never loses). Patient, possession style.
-  createChampionBot(
-    {
+  {
+    persona: {
       id:          'midfield-possession',
       name:        'Tikitaka',
       description: 'Paciente y posesivo. Construye el juego con pases cortos y triangulaciones.',
@@ -857,14 +918,14 @@ export const CHAMPIONSHIP_ROSTER: readonly ChampionBot[] = [
       badgeName:   'Maestro del Toque',
       badgeIcon:   'wind',
     },
-    { beamWidth: 12, temperature: 5, lookaheadWidth: 6 },
-    { possession: 25 },
-  ),
+    config: { beamWidth: 12, temperature: 5, lookaheadWidth: 6 },
+    bias:   { possession: 25 },
+  },
 
   // 3 — Semifinal: boss-grade defence — the 2-turn forced-goal veto (lookahead 2), with
   // a slightly narrower beam/veto than the final boss. 70% vs the QF tune. Positional.
-  createChampionBot(
-    {
+  {
+    persona: {
       id:          'defender-positional',
       name:        'Estratega',
       description: 'Posicional y metódico. Controla el centro y espera el momento exacto.',
@@ -873,16 +934,16 @@ export const CHAMPIONSHIP_ROSTER: readonly ChampionBot[] = [
       badgeName:   'Orden Táctico',
       badgeIcon:   'shield',
     },
-    { beamWidth: 12, temperature: 5, lookaheadWidth: 2 },
-    { possession: 20 },
-  ),
+    config: { beamWidth: 12, temperature: 5, lookaheadWidth: 2 },
+    bias:   { possession: 20 },
+  },
 
   // 4 — Final (boss): plain `legendary` — widest beam, full 2-turn veto, temp 2.
   // Post-dedupe the softmax spreads over DISTINCT plans, so a temperature-5 override
   // WEAKENS it (measured: lost 4-6 vs the SF tune); the board-seeded RNG still varies
   // its play.
-  createChampionBot(
-    {
+  {
+    persona: {
       id:          'champion-boss',
       name:        'Campeón',
       description: 'El campeón. Juega cerca de lo óptimo con un toque imprevisible.',
@@ -891,8 +952,11 @@ export const CHAMPIONSHIP_ROSTER: readonly ChampionBot[] = [
       badgeName:   'Verdugo del Campeón',
       badgeIcon:   'crown',
     },
-  ),
+  },
 ]
+
+export const CHAMPIONSHIP_ROSTER: readonly ChampionBot[] =
+  ROSTER_SPECS.map((spec) => createChampionBot(spec.persona, spec.config, spec.bias))
 
 // ── Starter bot ───────────────────────────────────────────────────────────────
 
@@ -903,15 +967,20 @@ export const CHAMPIONSHIP_ROSTER: readonly ChampionBot[] = [
  * `expert` — but its identity is canonical for the same reason (AD-6): apps persist
  * and route by this `id`, so it is STABLE FOREVER and must never be minted app-side.
  */
-export const STARTER_BOT: ChampionBot = createChampionBot({
-  id:          'starter-rookie',
-  name:        'Canterano',
-  description: 'Recién salido de la cantera. Juega sencillo y se equivoca a menudo: el rival ideal para tu primer partido.',
-  avatar:      '🌱',
-  difficulty:  'beginner',
-  badgeName:   'Primer Triunfo',
-  badgeIcon:   'sprout',
-})
+const STARTER_SPEC: ProfileSpec = {
+  persona: {
+    id:          'starter-rookie',
+    name:        'Canterano',
+    description: 'Recién salido de la cantera. Juega sencillo y se equivoca a menudo: el rival ideal para tu primer partido.',
+    avatar:      '🌱',
+    difficulty:  'beginner',
+    badgeName:   'Primer Triunfo',
+    badgeIcon:   'sprout',
+  },
+}
+
+export const STARTER_BOT: ChampionBot =
+  createChampionBot(STARTER_SPEC.persona, STARTER_SPEC.config, STARTER_SPEC.bias)
 
 /** Resolves any canonical bot id (championship roster or starter bot); null if unknown. */
 export function getBotById(id: string | null | undefined): ChampionBot | null {
@@ -919,6 +988,33 @@ export function getBotById(id: string | null | undefined): ChampionBot | null {
   if (id === STARTER_BOT.id) return STARTER_BOT
   return CHAMPIONSHIP_ROSTER.find((bot) => bot.id === id) ?? null
 }
+
+/**
+ * Fresh, seeded instance of a shipped profile with the exact config the apps get:
+ * a canonical id (starter or roster) or `tier-<name>` as the webapp resolves it.
+ * Each call has its own move counter, so a lab match never shares RNG state.
+ */
+function instantiateProfile(id: string, seed: number): ChampionBot | null {
+  const spec = id === STARTER_SPEC.persona.id ? STARTER_SPEC : ROSTER_SPECS.find((s) => s.persona.id === id)
+  if (spec) return createChampionBot(spec.persona, spec.config, spec.bias, seed)
+  const tier = id.startsWith('tier-') ? id.slice(5) : ''
+  if (tier in TIERS) return makeTier(tier as TierName, seed)
+  return null
+}
+
+/** Effective search config and eval bias of a shipped profile (lab inspection only). */
+function profileSettings(id: string): { config: BotConfig; bias: EvalBias } | null {
+  const spec = id === STARTER_SPEC.persona.id ? STARTER_SPEC : ROSTER_SPECS.find((s) => s.persona.id === id)
+  if (spec) return { config: { ...TIERS[spec.persona.difficulty as TierName], ...spec.config }, bias: spec.bias ?? {} }
+  const tier = id.startsWith('tier-') ? id.slice(5) : ''
+  return tier in TIERS ? { config: TIERS[tier as TierName], bias: {} } : null
+}
+
+const PROFILE_IDS: readonly string[] = [
+  STARTER_SPEC.persona.id,
+  ...Object.keys(TIERS).map((t) => `tier-${t}`),
+  ...ROSTER_SPECS.map((s) => s.persona.id),
+]
 
 // ── Legacy id migration map ───────────────────────────────────────────────────
 
@@ -940,3 +1036,14 @@ export const LEGACY_BOT_ID_MAP: Readonly<Record<string, string>> = {
   'claude-fable':    'champion-boss',
   'claude-opus':     'striker-direct',
 }
+
+/**
+ * Internal functions exposed for the self-play diagnosis scripts ONLY
+ * (scripts/self-play, scripts/trace.ts). Not part of the stable public API.
+ */
+export const __internals = {
+  evaluate, candidateScore, searchPlans, searchPlansDefended,
+  findScoringCombo, attackerForcesGoal, immediateGoal, defenceCfg,
+  instantiateProfile, PROFILE_IDS, shootingThreats, knightThreats, hasCleanShot,
+  countGoalThreats, opponentCanGrabLoose, stateKey, admissiblePlans, profileSettings,
+} as const

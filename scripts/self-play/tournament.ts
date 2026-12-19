@@ -1,14 +1,13 @@
-// Round-robin self-play tournament + blunder report.
+// Round-robin of the championship profiles + quality report.
 //
-//   npx tsx scripts/self-play/tournament.ts            # all 4 scripts, 3 goals
-//   npx tsx scripts/self-play/tournament.ts --goals 5  # first to 5
-//   npx tsx scripts/self-play/tournament.ts --ap 3
+//   npx tsx scripts/self-play/tournament.ts            # 4 profiles, 3 goals
+//   npx tsx scripts/self-play/tournament.ts --goals 5 --ap 3
 //
-// Each ordered pair plays once as white and once as black (home/away) to cancel
-// any first-move advantage. Prints a win matrix and a per-script blunder ranking —
-// the numbers we use to decide what a stronger AI must fix.
+// Each ordered pair plays once as white and once as black. Quality numbers are
+// reported with their denominators (see report.ts).
 
-import { runMatch, ALL_SCRIPTS, type SideMetrics, type MatchResult } from './harness.ts'
+import { runMatch, ROSTER_IDS, type MatchResult } from './harness.ts'
+import { byProfile, summarize } from './report.ts'
 
 const argv = process.argv.slice(2)
 const argNum = (flag: string, def: number) => {
@@ -17,93 +16,45 @@ const argNum = (flag: string, def: number) => {
 }
 const maxGoals = argNum('--goals', 3)
 const maxAP = argNum('--ap', 5)
-
-const scripts = [...ALL_SCRIPTS]
-const shortName: Record<string, string> = {
-  'engine-champ-r16': 'R16',
-  'engine-champ-qf': 'QF',
-  'engine-champ-sf': 'SF',
-  'engine-champ-final': 'Final',
-}
-
-// Accumulators
-const wins: Record<string, number> = {}
-const draws: Record<string, number> = {}
-const losses: Record<string, number> = {}
-const agg: Record<string, SideMetrics & { games: number }> = {}
-for (const s of scripts) {
-  wins[s] = draws[s] = losses[s] = 0
-  agg[s] = { games: 0, goals: 0, missedShots: 0, concededOpenShots: 0, lostToInterception: 0, interceptionsWon: 0, tackles: 0, wastedApTurns: 0, illegalActions: 0, kingForcedRelease: 0, turns: 0, possessionTurns: 0 }
-}
-const addMetrics = (id: string, m: SideMetrics) => {
-  const a = agg[id]; a.games++
-  a.goals += m.goals; a.missedShots += m.missedShots; a.concededOpenShots += m.concededOpenShots
-  a.lostToInterception += m.lostToInterception; a.interceptionsWon += m.interceptionsWon
-  a.tackles += m.tackles; a.wastedApTurns += m.wastedApTurns; a.illegalActions += m.illegalActions
-  a.kingForcedRelease += m.kingForcedRelease; a.turns += m.turns; a.possessionTurns += m.possessionTurns
-}
+const pad = (s: string | number, n: number) => String(s).padStart(n)
+const short = (id: string) => id.split('-')[0]
 
 const results: MatchResult[] = []
-for (const a of scripts) {
-  for (const b of scripts) {
+const record: Record<string, { w: number; u: number; l: number }> = {}
+for (const s of ROSTER_IDS) record[s] = { w: 0, u: 0, l: 0 }
+for (const a of ROSTER_IDS) {
+  for (const b of ROSTER_IDS) {
     if (a === b) continue
-    const r = runMatch(a, b, { maxGoals, maxAP })
+    const r = runMatch(a, b, { maxGoals, maxAP, seeds: { white: 0x1234, black: 0x1234 } })
     results.push(r)
-    addMetrics(a, r.metrics.white)
-    addMetrics(b, r.metrics.black)
-    const winnerId = r.winner === 'white' ? a : r.winner === 'black' ? b : null
-    if (!winnerId) { draws[a]++; draws[b]++ }
-    else { wins[winnerId]++; losses[winnerId === a ? b : a]++ }
+    if (r.winner === 'unfinished') { record[a].u++; record[b].u++ }
+    else { const win = r.winner === 'white' ? a : b; record[win].w++; record[win === a ? b : a].l++ }
   }
 }
 
-const pad = (s: string | number, n: number) => String(s).padStart(n)
-
-console.log(`\n  CHESS.FOOTBALL — SELF-PLAY TOURNAMENT  (first to ${maxGoals}, ${maxAP} AP, home+away)\n`)
-
-// ── Win matrix (row = white, col = black) ──
-console.log('  Results  (row plays WHITE vs column BLACK)  →  white-black\n')
+console.log(`\n  CHAMPIONSHIP ROUND-ROBIN  (first to ${maxGoals}, ${maxAP} AP, home+away)\n`)
+console.log('  Results  (row plays WHITE vs column BLACK)\n')
 process.stdout.write('  ' + pad('', 10))
-for (const b of scripts) process.stdout.write(pad(shortName[b], 12))
+for (const b of ROSTER_IDS) process.stdout.write(pad(short(b), 12))
 process.stdout.write('\n')
-for (const a of scripts) {
-  process.stdout.write('  ' + pad(shortName[a], 10))
-  for (const b of scripts) {
+for (const a of ROSTER_IDS) {
+  process.stdout.write('  ' + pad(short(a), 10))
+  for (const b of ROSTER_IDS) {
     if (a === b) { process.stdout.write(pad('·', 12)); continue }
     const r = results.find((x) => x.white === a && x.black === b)!
-    process.stdout.write(pad(`${r.score.white}-${r.score.black}`, 12))
+    process.stdout.write(pad(`${r.score.white}-${r.score.black}${r.winner === 'unfinished' ? '*' : ''}`, 12))
   }
   process.stdout.write('\n')
 }
-
-// ── Standings ──
-console.log('\n  Standings\n')
-console.log('  ' + pad('AI', 10) + pad('W', 4) + pad('D', 4) + pad('L', 4) + pad('Pts', 6))
-const standings = [...scripts].sort((x, y) => (wins[y] * 3 + draws[y]) - (wins[x] * 3 + draws[x]))
-for (const s of standings) {
-  console.log('  ' + pad(shortName[s], 10) + pad(wins[s], 4) + pad(draws[s], 4) + pad(losses[s], 4) + pad(wins[s] * 3 + draws[s], 6))
+console.log('\n  Standings (W/U/L)\n')
+for (const s of [...ROSTER_IDS].sort((x, y) => record[y].w - record[x].w)) {
+  console.log('  ' + pad(short(s), 10) + pad(record[s].w, 4) + pad(record[s].u, 4) + pad(record[s].l, 4))
 }
-
-// ── Blunder report (per game, lower is better for blunders) ──
-console.log('\n  Quality per game  (lower blunders = better play)\n')
-const cols = ['miss', 'conced', 'lostInt', 'wasteAP', 'illegal', 'kingHld', 'tackle+', 'wonInt+', 'poss%']
-console.log('  ' + pad('AI', 10) + cols.map((c) => pad(c, 9)).join(''))
-for (const s of standings) {
-  const a = agg[s]; const g = a.games || 1
-  const per = (n: number) => (n / g).toFixed(2)
-  console.log('  ' + pad(shortName[s], 10) +
-    pad(per(a.missedShots), 9) +
-    pad(per(a.concededOpenShots), 9) +
-    pad(per(a.lostToInterception), 9) +
-    pad(per(a.wastedApTurns), 9) +
-    pad(per(a.illegalActions), 9) +
-    pad(per(a.kingForcedRelease), 9) +
-    pad(per(a.tackles), 9) +
-    pad(per(a.interceptionsWon), 9) +
-    pad(((a.possessionTurns / (a.turns || 1)) * 100).toFixed(0) + '%', 9))
+console.log('\n  Quality  (count/denominator)\n')
+for (const [id, m] of Object.entries(byProfile(results))) {
+  const q = summarize(m)
+  console.log(`  ${pad(short(id), 10)}  missDirect ${q.missedDirect.n}/${q.missedDirect.d}  empty ${q.emptyTurns.n}/${q.emptyTurns.d}` +
+    `  discarded ${q.discarded.n}/${q.discarded.d}  concededNext ${q.concededNext.n}/${q.concededNext.d}` +
+    `  lostInt ${q.lostToInterception.n}  offside ${q.offsides.n}  tackles ${q.tackles}  cycles ${q.cycles.n}`)
 }
-
-console.log('\n  Legend: miss=scoring pass not taken · conced=left opponent an open shot')
-console.log('          lostInt=own pass intercepted · wasteAP=passive turn (>=2 AP unused)')
-console.log('          illegal=illegal action emitted · kingHld=king forced to release ball')
-console.log('          tackle+/wonInt+ = good plays (higher is better) · poss%=possession\n')
+console.log('\n  * unfinished at the turn cap\n')

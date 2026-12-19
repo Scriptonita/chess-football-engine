@@ -1,28 +1,20 @@
-// Validates the EXPERT tier against the four engine scripts, home + away.
+// Validates the EXPERT tier against the four championship profiles, home + away.
 //   npx tsx scripts/self-play/benchmark.ts
-import { runMatch, ALL_SCRIPTS } from './harness.ts'
-import { makeTier } from './bot-engine.ts'
+import { runMatch, ROSTER_IDS } from './harness.ts'
 
-const strongAI = makeTier('expert', 0) // fixed seed → reproducible benchmark
 const maxGoals = 3, maxAP = 5, turnCap = 200
-let w = 0, d = 0, l = 0
+let w = 0, u = 0, l = 0
 const t0 = Date.now()
-console.log(`\n  EXPERT tier  vs  engine scripts   (first to ${maxGoals}, ${maxAP} AP, cap ${turnCap}t)\n`)
-for (const opp of ALL_SCRIPTS) {
-  // Expert as white
-  const a = runMatch(strongAI, opp, { maxGoals, maxAP, turnCap })
-  const aw = a.winner === 'white'
-  const ad = a.winner === 'draw'
-  // Expert as black
-  const b = runMatch(opp, strongAI, { maxGoals, maxAP, turnCap })
-  const bw = b.winner === 'black'
-  const bd = b.winner === 'draw'
-  for (const win of [aw, bw]) if (win) w++
-  for (const dr of [ad, bd]) if (dr) d++
-  l += (!aw && !ad ? 1 : 0) + (!bw && !bd ? 1 : 0)
+console.log(`\n  EXPERT tier  vs  championship profiles   (first to ${maxGoals}, ${maxAP} AP, cap ${turnCap}t)\n`)
+for (const opp of ROSTER_IDS) {
+  const seeds = { tier: 0, opp: 0x1234 }
+  const a = runMatch('tier-expert', opp, { maxGoals, maxAP, turnCap, seeds: { white: seeds.tier, black: seeds.opp } })
+  const b = runMatch(opp, 'tier-expert', { maxGoals, maxAP, turnCap, seeds: { white: seeds.opp, black: seeds.tier } })
+  const res = (r: typeof a, side: 'white' | 'black') => r.winner === 'unfinished' ? 'U' : r.winner === side ? 'W' : 'L'
+  for (const x of [res(a, 'white'), res(b, 'black')]) { if (x === 'W') w++; else if (x === 'U') u++; else l++ }
   console.log(
-    `  vs ${opp.padEnd(18)}  ` +
-    `white: ${a.score.white}-${a.score.black} ${(a.turns + 't').padStart(5)} ${aw ? 'W' : ad ? 'D' : 'L'}   ` +
-    `black: ${b.score.white}-${b.score.black} ${(b.turns + 't').padStart(5)} ${bw ? 'W' : bd ? 'D' : 'L'}`)
+    `  vs ${opp.padEnd(20)}  ` +
+    `white: ${a.score.white}-${a.score.black} ${(a.turns + 't').padStart(5)} ${res(a, 'white')}   ` +
+    `black: ${b.score.white}-${b.score.black} ${(b.turns + 't').padStart(5)} ${res(b, 'black')}`)
 }
-console.log(`\n  Strong-v1 record:  ${w}W  ${d}D  ${l}L   (of 8 games)   [${((Date.now() - t0) / 1000).toFixed(1)}s]\n`)
+console.log(`\n  Expert record:  ${w}W  ${l}L  ${u} unfinished   (of 8 games)   [${((Date.now() - t0) / 1000).toFixed(1)}s]\n`)

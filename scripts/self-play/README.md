@@ -1,50 +1,69 @@
-# Self-play bot training subsystem
+# Self-play bot lab
 
-A headless self-play lab for **training and tuning** the Chess.Football bot engine.
-It plays full bot-vs-bot games using only the engine's pure functions, measures the
-blunders and good plays each entry makes, and provides the **configurable search+eval
-bot** (`bot-engine.ts` re-export) with real difficulty tiers used as sparring
-partners / reference points.
+A headless lab for **measuring and tuning** the Chess.Football bot engine. It plays
+full bot-vs-bot games and reports how each profile plays, with denominators.
 
-> This is a **dev/training tool**, not shipped in the published package. The shipped
-> runtime opponents are the difficulty tiers and `CHAMPIONSHIP_ROSTER` exported by
-> `src/bot-engine.ts`; the tools here import the engine source directly.
->
-> Calibration is **tier-vs-tier**: the `engine-*` entries in `scripts/registry.ts`
-> reproduce each championship rung with fixed seeds so runs stay regression-comparable.
-> (The legacy hand-written baseline scripts were removed in the bot-identity purge;
-> their historical role was to seed the strength floor of the ladder.)
+> Dev-only: not shipped in the published package (`files: ["dist"]`). The shipped
+> opponents are the tiers, `STARTER_BOT` and `CHAMPIONSHIP_ROSTER` in
+> `src/bot-engine.ts`; the lab imports the engine source directly.
+
+## What makes a lab result trustworthy
+
+- **Same executor as the apps.** Every turn runs through `runBotTurn`
+  (`src/bot-turn-core.ts`), the internal core of `playBotTurn`, which also reports why
+  an action was dropped. Goals go through `resolveGoal` (the conceding side serves; the
+  winning goal does not reset the board).
+- **Same profiles as the apps.** Bots are built with
+  `__internals.instantiateProfile(id, seed)` from the engine's own config, eval biases
+  included. Ids: `starter-rookie`, the roster ids, `tier-<name>` (as the webapp
+  resolves them) and the historical `engine-*` aliases in `../registry.ts`.
+- **Fresh instances.** One new instance per side and match, so the order in which
+  matches run cannot change any of them.
+- **No draws.** A match stopped by the technical turn cap is *unfinished*, whoever leads.
 
 ## Files
 
-- `bot-engine.ts` — re-export of `src/bot-engine.ts`: `createBot(config, seed)`,
-  `TIERS`, `CHAMPIONSHIP_ROSTER`. Beam search over the whole turn, explicit
-  goal-combo finder, blunder filter, and **softmax non-determinism** (seeded RNG, so
-  it explores sensible options and never replays the identical turn — e.g. it won't
-  make the same kickoff moves after every goal — yet stays reproducible under a fixed
-  seed).
-- `../registry.ts` — dev-only registry of `engine-*` entries (tiers + championship
-  rungs) consumed by every runner below.
-- `harness.ts` — `runMatch(white, black, opts)` plays a full game and records
-  per-side metrics (missed shots, open shots conceded, possessions lost, tackles won,
-  hung balls, wasted AP, illegal actions, possession %). Accepts a registered script
-  id or an inline bot `{ id, play }`.
-- `tournament.ts` — round-robin of the championship rungs + blunder report.
-- `ladder.ts` — tiers vs tiers and vs the championship rungs; verifies a monotonic
-  difficulty ladder (each tier beats the one below, loses to the one above).
-- `benchmark.ts` — the expert tier vs the championship rungs (home + away).
+| File | Purpose |
+|---|---|
+| `harness.ts` | `runMatch(white, black, { seeds, maxAP, maxGoals, turnCap, serving, trace })` |
+| `paired.ts` | Calibration protocol: adjacent tier crosses + championship crosses, pairs of matches with seeds `1000 + 7i` / `5000 + 13i`, each bot keeps its seed when colours swap; `--cross idA:idB` runs a single cross |
+| `report.ts` | Aggregation and per-profile summary with denominators and p50/p95 timings |
+| `timing.ts` | `play` and executor cost on a fixed set of positions shared across versions |
+| `preferences.ts` | Preference positions compared by level |
+| `sequences.ts` | One attack, one defence and one transition turn per profile, with scored alternatives |
+| `hypotheses.ts` | Checks search hypotheses (state key collisions, pruning, loose-ball race) on real positions |
+| `tournament.ts`, `ladder.ts`, `benchmark.ts` | Quick overviews; use `paired.ts` to decide |
 
 ## Run
 
 ```bash
-npm run selfplay:bench           # expert tier vs the championship rungs
-npm run selfplay:ladder          # full difficulty ladder (add -- --games 12)
-npm run selfplay:tournament      # championship rungs round-robin + blunders
+npx tsx scripts/self-play/paired.ts --pairs 10 --out paired.json   # ~17 min on an M2 Pro
+npx tsx scripts/self-play/paired.ts --pairs 2                      # quick iteration
+npx tsx scripts/self-play/paired.ts --crosses championship --seed-base 100000
+npx tsx scripts/self-play/timing.ts --generate positions.json      # once
+npx tsx scripts/self-play/timing.ts --positions positions.json
+npx tsx scripts/self-play/preferences.ts --seeds 20
+npx tsx scripts/self-play/sequences.ts --out sequences.json
+npm run selfplay:tournament
 ```
 
-## The training loop
+## Reading the metrics
 
-Run a benchmark → read the blunder metrics → trace one lost game move by move to see
-the concrete failure (`scripts/trace.ts`) → add/adjust an eval term or filter →
-re-measure. This loop took the reference bot from losing 0–3 to sweeping the legacy
-baseline and forming a clean difficulty ladder.
+| Metric | Denominator | Healthy |
+|---|---|---|
+| `missedDirect` | turns that started with a one-pass goal | 0 for every profile |
+| `discarded` | actions proposed | 0: any drop is an engine bug |
+| `emptyTurns` | turns | Low; waiting is fine only when it is competitive |
+| `ends` | turns | `exception` must be 0 |
+| `concededNext` | turns | Lower for stronger profiles |
+| `recoveries` | turns without the ball | Higher for stronger profiles |
+| `cycles` | turns | 0: a turn that returns to an earlier position |
+
+Compare against a reference series run with the **same lab version and seeds**. Twenty
+matches per cross do not prove how hard a bot feels to a person.
+
+## Tuning loop
+
+Run a paired series → read the metrics → trace one turn (`runMatch(..., { trace: true })`
+or `sequences.ts`) → change one family of parameters (mistake selection first, then
+evaluation, then depth and breadth) → re-run against the frozen reference.

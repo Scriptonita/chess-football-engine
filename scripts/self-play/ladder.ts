@@ -1,66 +1,61 @@
-// Difficulty-ladder benchmark.
-//   npx tsx scripts/self-play/ladder.ts            # tiers vs tiers + vs engine scripts
+// Difficulty-ladder overview (quick look; the paired protocol lives in paired.ts).
+//   npx tsx scripts/self-play/ladder.ts            # tiers vs tiers + vs championship
 //   npx tsx scripts/self-play/ladder.ts --games 12
 //
-// AIs are now stochastic (softmax temperature + mistakes), so every pairing plays
-// several games with different seeds, alternating colours, and we report win rates.
+// Each pairing plays `games` matches alternating colours. Seeds follow the paired
+// protocol (1000 + 7i / 5000 + 13i) and each bot KEEPS its seed when colours swap.
+// A match stopped by the turn cap counts as unfinished, never as a win.
 
-import { runMatch, ALL_SCRIPTS, type Player } from './harness.ts'
-import { makeTier, TIERS } from './bot-engine.ts'
+import { runMatch, ROSTER_IDS, TIER_IDS } from './harness.ts'
 
 const argv = process.argv.slice(2)
 const games = (() => { const i = argv.indexOf('--games'); return i >= 0 ? Number(argv[i + 1]) : 8 })()
 const maxGoals = 3, maxAP = 5, turnCap = 200
-const tiers = Object.keys(TIERS) as (keyof typeof TIERS)[]
 const pad = (s: string | number, n: number) => String(s).padStart(n)
+const short = (id: string) => id.replace('tier-', '')
 
-// Play `games` games between two factory-makers, alternating colours & seeds.
-// A maker takes a seed and returns a Player (a stochastic tier, or a fixed engine id).
-function series(makeA: (seed: number) => Player, makeB: (seed: number) => Player) {
-  let w = 0, d = 0, l = 0, gd = 0
+function series(a: string, b: string) {
+  let w = 0, u = 0, l = 0
   for (let g = 0; g < games; g++) {
-    const seedA = 1000 + g * 7, seedB = 5000 + g * 13
+    const i = Math.floor(g / 2)
+    const sa = 1000 + 7 * i, sb = 5000 + 13 * i
     const aWhite = g % 2 === 0
     const r = aWhite
-      ? runMatch(makeA(seedA), makeB(seedB), { maxGoals, maxAP, turnCap })
-      : runMatch(makeB(seedB), makeA(seedA), { maxGoals, maxAP, turnCap })
-    const aScore = aWhite ? r.score.white : r.score.black
-    const bScore = aWhite ? r.score.black : r.score.white
-    gd += aScore - bScore
-    if (aScore > bScore) w++; else if (aScore < bScore) l++; else d++
+      ? runMatch(a, b, { maxGoals, maxAP, turnCap, seeds: { white: sa, black: sb } })
+      : runMatch(b, a, { maxGoals, maxAP, turnCap, seeds: { white: sb, black: sa } })
+    const aSide = aWhite ? 'white' : 'black'
+    if (r.winner === 'unfinished') u++
+    else if (r.winner === aSide) w++
+    else l++
   }
-  return { w, d, l, gd }
+  return { w, u, l }
 }
 
 console.log(`\n  DIFFICULTY LADDER  (${games} games/pairing, first to ${maxGoals}, cap ${turnCap}t)\n`)
-
-// ── Tiers vs tiers ──
-console.log('  Tier vs tier  (row win% as the row tier)\n')
+console.log('  Tier vs tier  (row win% as the row tier, W/U/L)\n')
 process.stdout.write('  ' + pad('', 13))
-for (const b of tiers) process.stdout.write(pad(b, 14))
+for (const b of TIER_IDS) process.stdout.write(pad(short(b), 14))
 process.stdout.write('\n')
-for (const a of tiers) {
-  process.stdout.write('  ' + pad(a, 13))
-  for (const b of tiers) {
+for (const a of TIER_IDS) {
+  process.stdout.write('  ' + pad(short(a), 13))
+  for (const b of TIER_IDS) {
     if (a === b) { process.stdout.write(pad('·', 14)); continue }
-    const { w, d, l } = series((s) => makeTier(a, s), (s) => makeTier(b, s))
-    process.stdout.write(pad(`${Math.round((w / games) * 100)}% (${w}/${d}/${l})`, 14))
+    const { w, u, l } = series(a, b)
+    process.stdout.write(pad(`${Math.round((w / games) * 100)}% (${w}/${u}/${l})`, 14))
   }
   process.stdout.write('\n')
 }
 
-// ── Tiers vs the existing engine scripts ──
-console.log('\n  Tier vs engine scripts  (win% / draws / losses for the tier)\n')
+console.log('\n  Tier vs championship profiles  (win% for the tier)\n')
 process.stdout.write('  ' + pad('', 13))
-for (const s of ALL_SCRIPTS) process.stdout.write(pad(s.replace('engine-champ-', ''), 13))
+for (const s of ROSTER_IDS) process.stdout.write(pad(s.split('-')[0], 13))
 process.stdout.write('\n')
-for (const a of tiers) {
-  process.stdout.write('  ' + pad(a, 13))
-  for (const opp of ALL_SCRIPTS) {
-    const { w } = series((s) => makeTier(a, s), () => opp) // engine scripts are fixed ids
+for (const a of TIER_IDS) {
+  process.stdout.write('  ' + pad(short(a), 13))
+  for (const opp of ROSTER_IDS) {
+    const { w } = series(a, opp)
     process.stdout.write(pad(`${Math.round((w / games) * 100)}%`, 13))
   }
   process.stdout.write('\n')
 }
-
-console.log('\n  Legend: win% (W/D/L). A healthy ladder rises along each tier row vs lower\n  tiers and vs the engine scripts; expert should dominate, beginner should not.\n')
+console.log('\n  Legend: win% (W/U/L), U = unfinished at the turn cap. A healthy ladder rises\n  along each row vs lower tiers; expert should dominate, beginner should not.\n')
