@@ -579,6 +579,21 @@ describe('§9 · king rules', () => {
         expect([s.ball.holderId, s.kingMustRelease, s.keeperBlockedId]).toEqual([r.id, undefined, undefined])
     })
 
+    it('R9a.2 − observed (D3): a king that already passed and picks up the ball again keeps it and is warned', () => {
+        // The E2 king passes to the empty F2 and steps onto the loose ball there.
+        const k = mkPiece('king', 'white', 4, 1)
+        let s = legalPass(holding(k, [], { actionPoints: 5 }), pos(5, 1)).boardState
+        expect(s.ball).toEqual({ pos: pos(5, 1), holderId: null })
+        s = applyMove(s, k.id, pos(5, 1)).boardState
+        expect(s.ball.holderId).toBe(k.id)
+        expect(getValidPasses(byId(s, k.id), s)).toEqual([])
+        expect(applyPass(s, pos(5, 2)).rejected).toBe('already_passed')
+        const next = applyEndTurn(s)
+        expect([next.ball.holderId, next.kingMustRelease]).toEqual([k.id, 'white'])
+        // Allowances reset with the turn, so on its next turn the king can pass in time.
+        expect(getValidPasses(byId(next, k.id), next).length).toBeGreaterThan(0)
+    })
+
     it('R9a.3 + the drop tries orthogonal squares before diagonals', () => {
         const k = mkPiece('king', 'white', 4, 1)
         const walls = [mkPiece('rook', 'white', 4, 2), mkPiece('rook', 'white', 4, 0), mkPiece('rook', 'white', 5, 1)]
