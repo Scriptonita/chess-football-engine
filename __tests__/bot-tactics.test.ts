@@ -537,6 +537,14 @@ describe('BOT-08 · mandatory conditions', () => {
         expect(stateKey({ ...s, kingMustRelease: 'white' })).not.toBe(stateKey(s))
     })
 
+    it('a piece that has already passed makes a distinct search state', () => {
+        const s = start()
+        const passed = { ...s, pieces: s.pieces.map((p, i) => i === 0 ? { ...p, passUsedOnTurn: s.turnNumber } : p) }
+        const stale = { ...s, pieces: s.pieces.map((p, i) => i === 0 ? { ...p, passUsedOnTurn: s.turnNumber - 1 } : p) }
+        expect(stateKey(passed)).not.toBe(stateKey(s))
+        expect(stateKey(stale)).toBe(stateKey(s))
+    })
+
     it('a there-and-back sequence is never kept as a plan of its own', () => {
         for (const tier of Object.keys(TIERS) as (keyof typeof TIERS)[]) {
             for (const s of [start(), tackleThenShot()]) {

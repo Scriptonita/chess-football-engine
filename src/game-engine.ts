@@ -311,19 +311,23 @@ export type PassResult = {
     boardState: BoardState
     forcedTurnEnd: boolean
     goalScored: boolean
+    /** Set when the pass was refused and `boardState` is the input, unchanged. */
+    rejected?: 'no_holder' | 'already_passed'
 }
 
 /**
  * Applies a ball pass to the board state. Supply `at` to replay the same event time.
  * Handles goal detection (ball hits rival king), interception, and forced turn end.
- * Does NOT validate the destination — call getValidPasses first. A holder that has
- * already passed this turn is the one check made here: the board is returned
- * unchanged, because a second pass by the same piece can decide a match.
+ * Does NOT validate the destination — call getValidPasses first. Two checks are
+ * made here, because a second pass by the same piece can decide a match: with no
+ * ball holder, or a holder that has already passed this turn, the board is
+ * returned unchanged and `rejected` says why.
  */
 export function applyPass(boardState: BoardState, to: Position, at = Date.now()): PassResult {
-    const holder = boardState.pieces.find(p => p.id === boardState.ball.holderId)!
-    if (holder && hasPassedThisTurn(holder, boardState)) {
-        return { boardState, forcedTurnEnd: false, goalScored: false }
+    const holder = boardState.pieces.find(p => p.id === boardState.ball.holderId)
+    if (!holder) return { boardState, forcedTurnEnd: false, goalScored: false, rejected: 'no_holder' }
+    if (hasPassedThisTurn(holder, boardState)) {
+        return { boardState, forcedTurnEnd: false, goalScored: false, rejected: 'already_passed' }
     }
     let ball: Ball = { ...boardState.ball }
     let forcedTurnEnd = false

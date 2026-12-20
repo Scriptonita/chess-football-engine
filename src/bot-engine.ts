@@ -318,8 +318,7 @@ function countGoalThreats(board: BoardState, you: Side, cap: number): number {
     // king feeds an adjacent teammate who shoots first time
     for (const to of getValidPasses(holder, board)) {
       const mate = board.pieces.find((p) => p.side === you && p.type !== 'king' && p.pos.x === to.x && p.pos.y === to.y)
-      if (!mate || (board.turn === you && hasPassedThisTurn(mate, board))) continue
-      if (hasCleanShot(board, mate, mate.pos, king) && ++n >= cap) return n
+      if (mate && hasCleanShot(board, mate, mate.pos, king) && ++n >= cap) return n
     }
     return n
   }
@@ -335,8 +334,6 @@ function countGoalThreats(board: BoardState, you: Side, cap: number): number {
     for (const to of getValidPasses(holder, board)) {
       const mate = board.pieces.find((p) => p.side === you && p.type !== 'king' && p.pos.x === to.x && p.pos.y === to.y)
       if (!mate || mate.id === holder.id || !hasCleanShot(board, mate, mate.pos, king)) continue
-      // Mid-turn, a receiver that already passed cannot shoot again this turn.
-      if (board.turn === you && hasPassedThisTurn(mate, board)) continue
       if (holder.type !== 'knight') {
         const sx = Math.sign(to.x - holder.pos.x), sy = Math.sign(to.y - holder.pos.y)
         let cx = holder.pos.x + sx, cy = holder.pos.y + sy, blocked = false

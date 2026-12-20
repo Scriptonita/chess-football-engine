@@ -29,8 +29,8 @@ export interface BotTurn {
  * Runs `bot` for one turn as `side` on `board` and returns every resulting state.
  * Inject `clock` for reproducible event times with the same bot actions.
  *
- * - `applyMove` / `applyPass` do not validate legality, so every action is gated by
- *   the same rules a human is bound to; illegal actions are dropped, not applied.
+ * - `applyMove` / `applyPass` do not validate destinations, so every action is gated
+ *   by the same rules a human is bound to; illegal actions are dropped, not applied.
  * - Stops as soon as the turn changes hands (last action point, interception,
  *   forced king release) or a goal is scored.
  * - If the turn is still the bot's once the plan is exhausted, it is ended — so a

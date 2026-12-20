@@ -4,12 +4,12 @@ import { getValidPasses, hasPassedThisTurn } from '../src/game-logic'
 import { getInitialBoardState } from '../src/initial-board'
 import { resolveGoal } from '../src/goal-transition'
 import { playBotTurn } from '../src/bot-turn'
+import { runBotTurn } from '../src/bot-turn-core'
 import type { BoardState, Piece, Position, Side } from '../src/types/game'
 import type { BotAction } from '../src/types/bot'
 import { mkBoard, mkPiece, pos } from './helpers'
 
 const byId = (s: BoardState, id: string): Piece => s.pieces.find(p => p.id === id)!
-const at = (s: BoardState, x: number, y: number) => s.pieces.find(p => p.pos.x === x && p.pos.y === y)
 const has = (list: Position[], p: Position) => list.some(q => q.x === p.x && q.y === p.y)
 const clock = () => 1_000
 
@@ -68,6 +68,13 @@ describe('one pass per piece per turn — P0 reproduction', () => {
         expect(last.moveHistory).toEqual(s.moveHistory)
     })
 
+    it('reports the dropped shot as already_passed', () => {
+        const s = p0BeforeShot()
+        const shot: BotAction[] = [{ type: 'pass', pieceId: 'white_queen_4_5', to: pos(4, 10) }]
+        const turn = runBotTurn({ play: () => shot }, s, 'white', clock)
+        expect(turn.discarded.map(d => d.reason)).toEqual(['already_passed'])
+    })
+
     it('lets the queen shoot directly right after winning the ball', () => {
         let s = p0Setup()
         s = applyMove(s, 'white_queen_4_5', pos(4, 5), 1).boardState
@@ -80,7 +87,7 @@ describe('one pass per piece per turn — P0 reproduction', () => {
 })
 
 describe('one pass per piece per turn — battery', () => {
-    function twoQueens(side: Side) {
+    function threeCarriers(side: Side) {
         const rival: Side = side === 'white' ? 'black' : 'white'
         const a = mkPiece('queen', side, 1, 5)
         const b = mkPiece('rook', side, 1, 8)
@@ -99,7 +106,7 @@ describe('one pass per piece per turn — battery', () => {
     for (const side of ['white', 'black'] as const) {
         describe(side, () => {
             it('pass then pass: the receiver passes back, the first passer cannot pass again', () => {
-                const { s, a, b } = twoQueens(side)
+                const { s, a, b } = threeCarriers(side)
                 let st = applyPass(s, b.pos).boardState
                 expect(st.ball.holderId).toBe(b.id)
                 expect(hasPassedThisTurn(byId(st, a.id), st)).toBe(true)
@@ -111,7 +118,7 @@ describe('one pass per piece per turn — battery', () => {
             })
 
             it('pass then move: the passer can still move once', () => {
-                const { s, a } = twoQueens(side)
+                const { s, a } = threeCarriers(side)
                 const st = applyPass(s, pos(1, 3)).boardState
                 expect(byId(st, a.id).hasMovedThisTurn).toBe(false)
                 const moved = applyMove(st, a.id, pos(2, 5)).boardState
@@ -120,14 +127,14 @@ describe('one pass per piece per turn — battery', () => {
             })
 
             it('move then pass: carrying the ball does not use the pass', () => {
-                const { s, a } = twoQueens(side)
+                const { s, a } = threeCarriers(side)
                 const st = applyMove(s, a.id, pos(2, 5)).boardState
                 expect(hasPassedThisTurn(byId(st, a.id), st)).toBe(false)
                 expect(getValidPasses(byId(st, a.id), st).length).toBeGreaterThan(0)
             })
 
-            it('receiving the ball again does not restore the pass (recepción posterior)', () => {
-                const { s, a, b, c } = twoQueens(side)
+            it('receiving the ball again does not restore the pass', () => {
+                const { s, a, b, c } = threeCarriers(side)
                 let st = applyPass(s, b.pos).boardState          // a → b
                 st = applyPass(st, c.pos).boardState             // b → c (different line)
                 expect(st.ball.holderId).toBe(c.id)
@@ -135,19 +142,22 @@ describe('one pass per piece per turn — battery', () => {
                 st = applyPass(st, byId(st, a.id).pos).boardState
                 expect(st.ball.holderId).toBe(a.id)
                 expect(getValidPasses(byId(st, a.id), st)).toEqual([])
+                expect(byId(st, a.id).hasMovedThisTurn).toBe(false)
             })
 
             it('picking up a loose ball does not restore the pass', () => {
-                const { s, a } = twoQueens(side)
+                const { s, a } = threeCarriers(side)
                 let st = applyPass(s, pos(1, 3)).boardState     // pass to an empty square
                 expect(st.ball.holderId).toBeNull()
                 st = applyMove(st, a.id, pos(1, 3)).boardState  // a runs onto it
                 expect(st.ball.holderId).toBe(a.id)
                 expect(getValidPasses(byId(st, a.id), st)).toEqual([])
+                // The move is spent too: winning the ball back gives neither allowance back.
+                expect(byId(st, a.id).hasMovedThisTurn).toBe(true)
             })
 
             it('several players: each piece keeps its own allowance', () => {
-                const { s, a, b, c } = twoQueens(side)
+                const { s, a, b, c } = threeCarriers(side)
                 let st = applyPass(s, b.pos).boardState
                 st = applyPass(st, c.pos).boardState
                 expect(hasPassedThisTurn(byId(st, a.id), st)).toBe(true)
@@ -157,7 +167,7 @@ describe('one pass per piece per turn — battery', () => {
             })
 
             it('the allowance resets when the turn changes hands', () => {
-                const { s, a } = twoQueens(side)
+                const { s, a } = threeCarriers(side)
                 let st = applyPass(s, pos(1, 3)).boardState
                 st = applyEndTurn(st)          // rival's turn
                 st = applyEndTurn(st)          // our turn again
@@ -168,7 +178,35 @@ describe('one pass per piece per turn — battery', () => {
         })
     }
 
-    it('the allowance resets after a goal: the kickoff queen can pass', () => {
+    it('winning the ball back with a tackle does not restore the pass', () => {
+        const q = mkPiece('queen', 'white', 1, 5)
+        const thief = mkPiece('knight', 'black', 3, 7)
+        let s = mkBoard({ pieces: [q, thief], ball: { pos: q.pos, holderId: q.id } })
+        s = applyPass(s, pos(1, 3)).boardState
+        // A rival cannot win the ball during our turn without ending it, so place it
+        // with the knight directly: what matters is that the queen wins it back.
+        s = { ...s, ball: { pos: thief.pos, holderId: thief.id } }
+        s = applyMove(s, q.id, pos(3, 7)).boardState
+        expect(s.ball.holderId).toBe(q.id)
+        expect(s.lastMove?.type).toBe('tackle')
+        expect(getValidPasses(byId(s, q.id), s)).toEqual([])
+    })
+
+    it('knight and king passes use the allowance too', () => {
+        const n = mkPiece('knight', 'white', 2, 4)
+        const k = mkPiece('king', 'white', 4, 1)
+        const r = mkPiece('rook', 'white', 4, 2)
+        let s = mkBoard({ pieces: [n, k, r], ball: { pos: n.pos, holderId: n.id } })
+        s = applyPass(s, pos(4, 5)).boardState
+        expect(hasPassedThisTurn(byId(s, n.id), s)).toBe(true)
+        s = { ...s, ball: { pos: k.pos, holderId: k.id } }
+        const after = applyPass(s, r.pos)
+        expect(after.rejected).toBeUndefined()
+        expect(after.boardState.keeperBlockedId).toBe(k.id)
+        expect(hasPassedThisTurn(byId(after.boardState, k.id), after.boardState)).toBe(true)
+    })
+
+    it('kickoff pieces after a goal start with both allowances: the board is rebuilt', () => {
         const shooter = mkPiece('queen', 'white', 4, 5)
         const king = mkPiece('king', 'black', 4, 10)
         const s = mkBoard({ pieces: [shooter, king], ball: { pos: shooter.pos, holderId: shooter.id }, maxActionPoints: 5 })
@@ -236,6 +274,15 @@ describe('passUsedOnTurn — compatibility with saved and foreign states', () =>
         const r = applyPass(s, pos(4, 10), 99)
         expect(r.goalScored).toBe(false)
         expect(r.forcedTurnEnd).toBe(false)
+        expect(r.rejected).toBe('already_passed')
+        expect(r.boardState).toBe(s)
+    })
+
+    it('applyPass refuses a pass when nobody holds the ball', () => {
+        const q = mkPiece('queen', 'white', 4, 5)
+        const s = mkBoard({ pieces: [q], ball: { pos: pos(0, 0), holderId: null } })
+        const r = applyPass(s, pos(4, 8))
+        expect(r.rejected).toBe('no_holder')
         expect(r.boardState).toBe(s)
     })
 
@@ -253,6 +300,6 @@ describe('passUsedOnTurn — compatibility with saved and foreign states', () =>
         const st = applyPass(s, r.pos).boardState
         expect(byId(st, q.id).passUsedOnTurn).toBe(12)
         expect(byId(st, r.id).passUsedOnTurn).toBeUndefined()
-        expect(at(st, 1, 8)?.id).toBe(r.id)
+        expect(byId(st, r.id).pos).toEqual(pos(1, 8))
     })
 })
