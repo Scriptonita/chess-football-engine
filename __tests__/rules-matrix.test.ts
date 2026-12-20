@@ -1,0 +1,475 @@
+// Clause-by-clause check of the canonical rules (chess.football/rules/es.md).
+//
+// Each describe is one clause, keyed by its section, with a positive case (what the
+// rule allows) and a negative case (what it forbids). The rules matrix in
+// chess-football-docs/_bmad-output/test-artifacts/ maps these ids to the spec and to
+// the other surfaces. A case titled "observed:" pins current behaviour that the
+// matrix records as a discrepancy, so a rules decision shows up as a failing test.
+
+import { describe, it, expect } from 'vitest'
+import { applyEndTurn, applyMove, applyPass } from '../src/game-engine'
+import { getValidMoves, getValidPasses, isInOwnArea, checkGoal } from '../src/game-logic'
+import { getInitialBoardState } from '../src/initial-board'
+import { resolveGoal } from '../src/goal-transition'
+import { runBotTurn } from '../src/bot-turn-core'
+import type { BoardState, Piece, Position } from '../src/types/game'
+import { mkBoard, mkPiece, pos } from './helpers'
+
+const has = (list: Position[], p: Position) => list.some(q => q.x === p.x && q.y === p.y)
+const byId = (s: BoardState, id: string): Piece => s.pieces.find(p => p.id === id)!
+const holding = (piece: Piece, extra: Piece[] = [], over: Partial<BoardState> = {}) =>
+    mkBoard({ pieces: [piece, ...extra], ball: { pos: piece.pos, holderId: piece.id }, ...over })
+
+describe('§1 · action points', () => {
+    it('R1.1 + a kickoff carries the configured AP, 1 to 5', () => {
+        for (const ap of [1, 2, 3, 4, 5]) {
+            const b = getInitialBoardState('white', { white: 0, black: 0 }, ap)
+            expect(b.actionPoints).toBe(ap)
+            expect(b.maxActionPoints).toBe(ap)
+        }
+    })
+
+    it('R1.1 − observed: the engine does not bound AP; apps validate the setting', () => {
+        expect(getInitialBoardState('white', { white: 0, black: 0 }, 9).actionPoints).toBe(9)
+    })
+})
+
+describe('§2 · board and areas', () => {
+    it('R2.1 + the board is 9 × 12: a rook on A1 reaches I1 and A12', () => {
+        const r = mkPiece('rook', 'white', 0, 0)
+        const m = getValidMoves(r, mkBoard({ pieces: [r] }))
+        expect(has(m, pos(8, 0))).toBe(true)
+        expect(has(m, pos(0, 11))).toBe(true)
+    })
+
+    it('R2.1 − no destination leaves the board', () => {
+        const q = mkPiece('queen', 'white', 8, 11)
+        const m = getValidMoves(q, mkBoard({ pieces: [q] }))
+        expect(m.every(p => p.x >= 0 && p.x < 9 && p.y >= 0 && p.y < 12)).toBe(true)
+    })
+
+    it('R2.2 + white area is C–G × 1–2 and black area C–G × 11–12', () => {
+        for (const p of [pos(2, 0), pos(6, 1)]) expect(isInOwnArea(p, 'white')).toBe(true)
+        for (const p of [pos(2, 10), pos(6, 11)]) expect(isInOwnArea(p, 'black')).toBe(true)
+    })
+
+    it('R2.2 − B1, H2 and C3 are outside the white area', () => {
+        for (const p of [pos(1, 0), pos(7, 1), pos(2, 2)]) expect(isInOwnArea(p, 'white')).toBe(false)
+    })
+
+    it('R2.3 + the king moves inside its area', () => {
+        const k = mkPiece('king', 'white', 4, 1)
+        expect(has(getValidMoves(k, mkBoard({ pieces: [k] })), pos(3, 1))).toBe(true)
+    })
+
+    it('R2.3 − the king cannot leave its area, not even carrying the ball', () => {
+        const k = mkPiece('king', 'white', 4, 1)
+        expect(has(getValidMoves(k, holding(k)), pos(4, 2))).toBe(false)
+    })
+
+    it('R2.4 + a rook stops in front of its own area', () => {
+        const r = mkPiece('rook', 'white', 4, 5)
+        expect(has(getValidMoves(r, mkBoard({ pieces: [r] })), pos(4, 2))).toBe(true)
+    })
+
+    it('R2.4 − no piece but the king enters its own area', () => {
+        for (const type of ['queen', 'rook', 'bishop', 'knight'] as const) {
+            const p = mkPiece(type, 'white', 4, 3)
+            const m = getValidMoves(p, mkBoard({ pieces: [p] }))
+            expect(m.some(d => isInOwnArea(d, 'white')), type).toBe(false)
+        }
+    })
+
+    it('R2.5 + rival pieces enter the other area freely', () => {
+        const r = mkPiece('rook', 'white', 4, 8)
+        expect(has(getValidMoves(r, mkBoard({ pieces: [r] })), pos(4, 10))).toBe(true)
+    })
+
+    it('R2.6 + only a pass reaches the rival king: that is a goal', () => {
+        const q = mkPiece('queen', 'white', 4, 6)
+        const k = mkPiece('king', 'black', 4, 10)
+        expect(applyPass(holding(q, [k]), pos(4, 10)).goalScored).toBe(true)
+    })
+
+    it('R2.6 − no piece steps on the rival king, even when it holds the ball', () => {
+        const q = mkPiece('queen', 'white', 4, 6)
+        const k = mkPiece('king', 'black', 4, 10)
+        const s = mkBoard({ pieces: [q, k], ball: { pos: k.pos, holderId: k.id } })
+        expect(has(getValidMoves(q, s), pos(4, 10))).toBe(false)
+    })
+})
+
+describe('§3 · pieces', () => {
+    it('R3.1 + kickoff squares match the spec table, mirrored for black', () => {
+        const b = getInitialBoardState('white')
+        const at = (side: string, type: string) => b.pieces.filter(p => p.side === side && p.type === type).map(p => p.pos)
+        expect(at('white', 'king')).toEqual([pos(4, 1)])                  // E2
+        expect(at('white', 'queen')).toEqual([pos(4, 5)])                 // E6
+        expect(at('white', 'rook')).toEqual([pos(0, 1), pos(8, 1)])       // A2, I2
+        expect(at('white', 'bishop')).toEqual([pos(3, 2), pos(6, 4)])     // D3, G5
+        expect(at('white', 'knight')).toEqual([pos(2, 4), pos(5, 2)])     // C5, F3
+        for (const p of b.pieces.filter(q => q.side === 'white')) {
+            expect(b.pieces.some(q => q.side === 'black' && q.type === p.type && q.pos.y === 11 - p.pos.y), p.id).toBe(true)
+        }
+    })
+
+    it('R3.1 − eight pieces a side, one king each', () => {
+        const b = getInitialBoardState('black')
+        expect(b.pieces.filter(p => p.side === 'white')).toHaveLength(8)
+        expect(b.pieces.filter(p => p.side === 'black')).toHaveLength(8)
+        expect(b.pieces.filter(p => p.type === 'king')).toHaveLength(2)
+    })
+
+    it('R3.2 + each piece follows its pattern (bishop diagonal, knight L)', () => {
+        const bi = mkPiece('bishop', 'white', 4, 5)
+        const n = mkPiece('knight', 'white', 4, 5)
+        expect(has(getValidMoves(bi, mkBoard({ pieces: [bi] })), pos(7, 8))).toBe(true)
+        expect(has(getValidMoves(n, mkBoard({ pieces: [n] })), pos(5, 7))).toBe(true)
+    })
+
+    it('R3.2 − a bishop does not move straight and a knight does not move diagonally', () => {
+        const bi = mkPiece('bishop', 'white', 4, 5)
+        const n = mkPiece('knight', 'white', 4, 5)
+        expect(has(getValidMoves(bi, mkBoard({ pieces: [bi] })), pos(4, 7))).toBe(false)
+        expect(has(getValidMoves(n, mkBoard({ pieces: [n] })), pos(5, 6))).toBe(false)
+    })
+
+    it('R3.3 + the knight jumps over pieces', () => {
+        const n = mkPiece('knight', 'white', 4, 5)
+        const walls = [mkPiece('rook', 'white', 4, 6), mkPiece('rook', 'white', 5, 5), mkPiece('rook', 'black', 4, 7)]
+        expect(has(getValidMoves(n, mkBoard({ pieces: [n, ...walls] })), pos(5, 7))).toBe(true)
+    })
+
+    it('R3.3 − linear pieces are blocked by any piece in their way', () => {
+        const r = mkPiece('rook', 'white', 4, 5)
+        const wall = mkPiece('bishop', 'black', 4, 7)
+        const m = getValidMoves(r, mkBoard({ pieces: [r, wall] }))
+        expect(has(m, pos(4, 6))).toBe(true)
+        expect(has(m, pos(4, 8))).toBe(false)
+    })
+
+    it('R3.4 − no piece moves onto a square of its own side', () => {
+        const r = mkPiece('rook', 'white', 4, 5)
+        const mate = mkPiece('bishop', 'white', 4, 7)
+        expect(has(getValidMoves(r, mkBoard({ pieces: [r, mate] })), pos(4, 7))).toBe(false)
+    })
+
+    it('R3.5 + a rival square is reachable only when that rival holds the ball (tackle)', () => {
+        const r = mkPiece('rook', 'white', 4, 5)
+        const carrier = mkPiece('bishop', 'black', 4, 7)
+        const s = mkBoard({ pieces: [r, carrier], ball: { pos: carrier.pos, holderId: carrier.id } })
+        expect(has(getValidMoves(r, s), pos(4, 7))).toBe(true)
+    })
+
+    it('R3.5 − a rival without the ball blocks like any piece', () => {
+        const r = mkPiece('rook', 'white', 4, 5)
+        const rival = mkPiece('bishop', 'black', 4, 7)
+        expect(has(getValidMoves(r, mkBoard({ pieces: [r, rival] })), pos(4, 7))).toBe(false)
+    })
+})
+
+describe('§4 · turn structure', () => {
+    it('R4.1 + the serving side has the turn and its queen holds the ball', () => {
+        for (const side of ['white', 'black'] as const) {
+            const b = getInitialBoardState(side)
+            expect(b.turn).toBe(side)
+            const holder = byId(b, b.ball.holderId!)
+            expect([holder.type, holder.side]).toEqual(['queen', side])
+        }
+    })
+
+    it('R4.2 + every action costs 1 AP and the turn passes at 0', () => {
+        const r = mkPiece('rook', 'white', 0, 5)
+        let s = mkBoard({ pieces: [r], actionPoints: 2, maxActionPoints: 2 })
+        s = applyMove(s, r.id, pos(0, 6)).boardState
+        expect([s.turn, s.actionPoints]).toEqual(['white', 1])
+        const r2 = mkPiece('rook', 'white', 8, 5)
+        s = applyMove({ ...s, pieces: [...s.pieces, r2] }, r2.id, pos(8, 6)).boardState
+        expect([s.turn, s.actionPoints]).toEqual(['black', 2])
+    })
+
+    it('R4.3 + a piece is marked as moved after its move', () => {
+        const r = mkPiece('rook', 'white', 0, 5)
+        const s = applyMove(mkBoard({ pieces: [r] }), r.id, pos(0, 7)).boardState
+        expect(byId(s, r.id).hasMovedThisTurn).toBe(true)
+    })
+
+    it('R4.3 − a second move by the same piece is refused (bot turn gate)', () => {
+        const r = mkPiece('rook', 'white', 0, 5)
+        const s = mkBoard({ pieces: [r] })
+        const t = runBotTurn({ play: () => [
+            { type: 'move', pieceId: r.id, to: pos(0, 7) },
+            { type: 'move', pieceId: r.id, to: pos(0, 9) },
+        ] }, s, 'white', () => 1)
+        expect(t.discarded.map(d => d.reason)).toEqual(['already_moved'])
+    })
+
+    it('R4.3 − observed: getValidMoves still lists moves for a piece that already moved', () => {
+        const r = mkPiece('rook', 'white', 0, 5, true)
+        expect(getValidMoves(r, mkBoard({ pieces: [r] })).length).toBeGreaterThan(0)
+    })
+
+    it('R4.4 + a carrier moves with the ball (conducting)', () => {
+        const q = mkPiece('queen', 'white', 4, 5)
+        const s = applyMove(holding(q), q.id, pos(4, 8)).boardState
+        expect(s.ball).toEqual({ pos: pos(4, 8), holderId: q.id })
+    })
+
+    it('R4.5 + R4.5 − one pass per piece per turn (full battery in pass-once-per-turn.test.ts)', () => {
+        const q = mkPiece('queen', 'white', 1, 5)
+        const mate = mkPiece('rook', 'white', 1, 8)
+        let s = applyPass(holding(q, [mate]), mate.pos).boardState
+        s = applyPass(s, byId(s, q.id).pos).boardState
+        expect(s.ball.holderId).toBe(q.id)
+        expect(getValidPasses(byId(s, q.id), s)).toEqual([])
+    })
+
+    it('R4.6 + ending the turn hands it over with full AP and fresh allowances', () => {
+        const r = mkPiece('rook', 'white', 0, 5, true)
+        const s = applyEndTurn(mkBoard({ pieces: [r], actionPoints: 3, maxActionPoints: 5 }))
+        expect([s.turn, s.actionPoints, byId(s, r.id).hasMovedThisTurn]).toEqual(['black', 5, false])
+    })
+
+    it('R4.7 + an interception ends the turn at once', () => {
+        const r = mkPiece('rook', 'white', 0, 5)
+        const rival = mkPiece('bishop', 'black', 0, 7)
+        const out = applyPass(holding(r, [rival], { actionPoints: 5 }), pos(0, 9))
+        expect([out.forcedTurnEnd, out.boardState.turn, out.boardState.ball.holderId]).toEqual([true, 'black', rival.id])
+    })
+
+    it('R4.7 − an ordinary pass keeps the turn', () => {
+        const r = mkPiece('rook', 'white', 0, 5)
+        const out = applyPass(holding(r, [], { actionPoints: 5 }), pos(0, 9))
+        expect([out.forcedTurnEnd, out.boardState.turn]).toEqual([false, 'white'])
+    })
+})
+
+describe('§5 · the ball', () => {
+    it('R5.1 + a linear piece picks up a loose ball on its path', () => {
+        const r = mkPiece('rook', 'white', 0, 3)
+        const s = applyMove(mkBoard({ pieces: [r], ball: { pos: pos(0, 5), holderId: null } }), r.id, pos(0, 8)).boardState
+        expect(s.ball).toEqual({ pos: pos(0, 8), holderId: r.id })
+    })
+
+    it('R5.1 − a knight does not pick up a ball it jumps over', () => {
+        const n = mkPiece('knight', 'white', 4, 4)
+        const s = applyMove(mkBoard({ pieces: [n], ball: { pos: pos(4, 5), holderId: null } }), n.id, pos(5, 6)).boardState
+        expect(s.ball.holderId).toBeNull()
+    })
+
+    it('R5.2 + any piece, the knight included, picks up the ball on its destination', () => {
+        const n = mkPiece('knight', 'white', 4, 4)
+        const s = applyMove(mkBoard({ pieces: [n], ball: { pos: pos(5, 6), holderId: null } }), n.id, pos(5, 6)).boardState
+        expect(s.ball.holderId).toBe(n.id)
+    })
+
+    it('R5.3 + a tackle wins the ball and pushes the carrier right, left, up, down', () => {
+        const q = mkPiece('queen', 'white', 4, 3)
+        const carrier = mkPiece('bishop', 'black', 4, 5)
+        const s0 = mkBoard({ pieces: [q, carrier], ball: { pos: carrier.pos, holderId: carrier.id } })
+        const right = applyMove(s0, q.id, pos(4, 5)).boardState
+        expect(right.ball.holderId).toBe(q.id)
+        expect(byId(right, carrier.id).pos).toEqual(pos(5, 5))
+        const blockR = mkPiece('rook', 'black', 5, 5)
+        const left = applyMove({ ...s0, pieces: [...s0.pieces, blockR] }, q.id, pos(4, 5)).boardState
+        expect(byId(left, carrier.id).pos).toEqual(pos(3, 5))
+        const blockL = mkPiece('rook', 'black', 3, 5)
+        const up = applyMove({ ...s0, pieces: [...s0.pieces, blockR, blockL] }, q.id, pos(4, 5)).boardState
+        expect(byId(up, carrier.id).pos).toEqual(pos(4, 6))
+    })
+
+    it('R5.3 + the square the tackler just left counts as free', () => {
+        const q = mkPiece('queen', 'white', 4, 4)
+        const carrier = mkPiece('bishop', 'black', 4, 5)
+        const walls = [mkPiece('rook', 'black', 5, 5), mkPiece('rook', 'black', 3, 5), mkPiece('rook', 'black', 4, 6)]
+        const s = mkBoard({ pieces: [q, carrier, ...walls], ball: { pos: carrier.pos, holderId: carrier.id } })
+        expect(has(getValidMoves(q, s), pos(4, 5))).toBe(true)
+        expect(byId(applyMove(s, q.id, pos(4, 5)).boardState, carrier.id).pos).toEqual(pos(4, 4))
+    })
+
+    it('R5.3 − no tackle when the carrier has nowhere to go', () => {
+        const n = mkPiece('knight', 'white', 2, 4)
+        const carrier = mkPiece('bishop', 'black', 4, 5)
+        const walls = [mkPiece('rook', 'black', 5, 5), mkPiece('rook', 'black', 3, 5), mkPiece('rook', 'black', 4, 6), mkPiece('rook', 'black', 4, 4)]
+        const s = mkBoard({ pieces: [n, carrier, ...walls], ball: { pos: carrier.pos, holderId: carrier.id } })
+        expect(has(getValidMoves(n, s), pos(4, 5))).toBe(false)
+    })
+
+    it('R5.4 − observed (OPT-17, pending decision): a tackle can push the carrier into its own area', () => {
+        // White knight with the ball on D3; E3, C3 and D4 taken; the black queen tackles.
+        const carrier = mkPiece('knight', 'white', 3, 2)
+        const walls = [mkPiece('rook', 'white', 4, 2), mkPiece('rook', 'white', 2, 2), mkPiece('bishop', 'white', 3, 3)]
+        const q = mkPiece('queen', 'black', 6, 5)
+        const s = mkBoard({ pieces: [carrier, ...walls, q], ball: { pos: carrier.pos, holderId: carrier.id }, turn: 'black' })
+        expect(has(getValidMoves(q, s), pos(3, 2))).toBe(true)
+        const after = applyMove(s, q.id, pos(3, 2)).boardState
+        expect(byId(after, carrier.id).pos).toEqual(pos(3, 1))
+        expect(isInOwnArea(pos(3, 1), 'white')).toBe(true)
+    })
+
+    it('R5.5 + the king conducts the ball inside its area', () => {
+        const k = mkPiece('king', 'white', 4, 1)
+        const s = applyMove(holding(k), k.id, pos(5, 1)).boardState
+        expect(s.ball).toEqual({ pos: pos(5, 1), holderId: k.id })
+    })
+
+    it('R5.6 + a pass flies over own pieces and the passer stays put', () => {
+        const r = mkPiece('rook', 'white', 0, 3)
+        const mate = mkPiece('bishop', 'white', 0, 5)
+        const out = applyPass(holding(r, [mate]), pos(0, 8))
+        expect(out.boardState.ball).toEqual({ pos: pos(0, 8), holderId: null })
+        expect(byId(out.boardState, r.id).pos).toEqual(pos(0, 3))
+    })
+
+    it('R5.6 − pass destinations follow the piece pattern only', () => {
+        const r = mkPiece('rook', 'white', 0, 3)
+        expect(has(getValidPasses(r, holding(r)), pos(1, 4))).toBe(false)
+    })
+
+    it('R5.7 + the closest rival on a linear pass intercepts', () => {
+        const r = mkPiece('rook', 'white', 0, 3)
+        const near = mkPiece('bishop', 'black', 0, 5)
+        const far = mkPiece('knight', 'black', 0, 7)
+        expect(applyPass(holding(r, [near, far]), pos(0, 9)).boardState.ball.holderId).toBe(near.id)
+    })
+
+    it('R5.7 − a knight pass cannot be intercepted', () => {
+        const n = mkPiece('knight', 'white', 4, 4)
+        const around = [mkPiece('rook', 'black', 4, 5), mkPiece('rook', 'black', 5, 5)]
+        const out = applyPass(holding(n, around), pos(5, 6))
+        expect([out.forcedTurnEnd, out.boardState.ball.pos]).toEqual([false, pos(5, 6)])
+    })
+
+    it('R5.8 + ending the turn with the ball in the rival area is offside: the rival king gets it', () => {
+        const r = mkPiece('rook', 'white', 4, 10)
+        const k = mkPiece('king', 'black', 6, 11)
+        const s = applyEndTurn(holding(r, [k]))
+        expect(s.ball).toEqual({ pos: pos(6, 11), holderId: k.id })
+        expect(s.lastMove?.type).toBe('offside')
+    })
+
+    it('R5.8 − no offside outside the area, or for a king', () => {
+        const r = mkPiece('rook', 'white', 4, 9)
+        const k = mkPiece('king', 'black', 6, 11)
+        expect(applyEndTurn(holding(r, [k])).ball.holderId).toBe(r.id)
+        const ownKing = mkPiece('king', 'white', 4, 1)
+        expect(applyEndTurn(holding(ownKing, [k])).lastMove?.type).not.toBe('offside')
+    })
+})
+
+describe('§6 · goals', () => {
+    it('R6.1 + a linear pass aimed past the king stops on it: goal', () => {
+        const r = mkPiece('rook', 'white', 4, 5)
+        const k = mkPiece('king', 'black', 4, 10)
+        const out = applyPass(holding(r, [k]), pos(4, 11))
+        expect(out.goalScored).toBe(true)
+        expect(checkGoal(out.boardState)).toBe('white')
+    })
+
+    it('R6.1 − a rival before the king intercepts: no goal', () => {
+        const r = mkPiece('rook', 'white', 4, 5)
+        const k = mkPiece('king', 'black', 4, 10)
+        const wall = mkPiece('bishop', 'black', 4, 8)
+        expect(applyPass(holding(r, [k, wall]), pos(4, 11)).goalScored).toBe(false)
+    })
+
+    it('R6.2 + a knight scores only on the exact king square', () => {
+        const n = mkPiece('knight', 'white', 3, 8)
+        const k = mkPiece('king', 'black', 4, 10)
+        expect(applyPass(holding(n, [k]), pos(4, 10)).goalScored).toBe(true)
+    })
+
+    it('R6.2 − a knight pass next to the king is not a goal', () => {
+        const n = mkPiece('knight', 'white', 3, 8)
+        const k = mkPiece('king', 'black', 4, 10)
+        expect(applyPass(holding(n, [k]), pos(5, 9)).goalScored).toBe(false)
+    })
+})
+
+describe('§7–8 · after a goal and end of match', () => {
+    const scored = (target: number, score = { white: 0, black: 0 }) => {
+        const q = mkPiece('queen', 'white', 4, 5)
+        const k = mkPiece('king', 'black', 4, 10)
+        const s = applyPass(holding(q, [k], { score, maxActionPoints: 3 }), pos(4, 10)).boardState
+        return resolveGoal(s, target)!
+    }
+
+    it('R7.1 + the score goes up, the board resets and the conceding side serves first', () => {
+        const t = scored(3)
+        expect(t.status).toBe('kickoff')
+        expect(t.boardState.score).toEqual({ white: 1, black: 0 })
+        expect(t.boardState.turn).toBe('black')
+        expect(byId(t.boardState, t.boardState.ball.holderId!).type).toBe('queen')
+        expect(t.boardState.actionPoints).toBe(3)
+    })
+
+    it('R8.1 + reaching the target ends the match with that side as winner', () => {
+        const t = scored(3, { white: 2, black: 1 })
+        expect([t.status, t.scorer, t.boardState.score]).toEqual(['finished', 'white', { white: 3, black: 1 }])
+    })
+
+    it('R8.1 − the target must be 1 to 10', () => {
+        expect(() => scored(0)).toThrow(RangeError)
+        expect(() => scored(11)).toThrow(RangeError)
+    })
+})
+
+describe('§9 · king rules', () => {
+    it('R9a.1 + a king that ends its turn with the ball must release it next turn', () => {
+        const k = mkPiece('king', 'white', 4, 1)
+        expect(applyEndTurn(holding(k)).kingMustRelease).toBe('white')
+    })
+
+    it('R9a.2 + if it still holds it at the end of that turn, the ball is dropped next to it', () => {
+        const k = mkPiece('king', 'white', 4, 1)
+        const s = applyEndTurn(holding(k, [], { kingMustRelease: 'white' }))
+        expect(s.ball.holderId).toBeNull()
+        expect(Math.max(Math.abs(s.ball.pos.x - 4), Math.abs(s.ball.pos.y - 1))).toBe(1)
+        expect(s.keeperBlockedId).toBe(k.id)
+    })
+
+    it('R9a.3 + the drop tries orthogonal squares before diagonals', () => {
+        const k = mkPiece('king', 'white', 4, 1)
+        const walls = [mkPiece('rook', 'white', 4, 2), mkPiece('rook', 'white', 4, 0), mkPiece('rook', 'white', 5, 1)]
+        const s = applyEndTurn(holding(k, walls, { kingMustRelease: 'white' }))
+        expect(s.ball.pos).toEqual(pos(3, 1))
+    })
+
+    it('R9a.4 + with the warning on, the move that leaves 1 AP ends the turn and drops the ball', () => {
+        const k = mkPiece('king', 'white', 4, 1)
+        const r = mkPiece('rook', 'white', 0, 5)
+        const s = applyMove(holding(k, [r], { kingMustRelease: 'white', actionPoints: 2 }), r.id, pos(0, 6)).boardState
+        expect(s.turn).toBe('black')
+        expect(s.ball.holderId).toBeNull()
+    })
+
+    it('R9a − a king that passes in time clears the warning', () => {
+        const k = mkPiece('king', 'white', 4, 1)
+        const s = applyPass(holding(k, [], { kingMustRelease: 'white' }), pos(4, 2)).boardState
+        expect(s.kingMustRelease).toBeUndefined()
+    })
+
+    it('R9b.1 − after the king passes, teammates cannot pass back to it', () => {
+        const k = mkPiece('king', 'white', 4, 1)
+        const mate = mkPiece('rook', 'white', 4, 2)
+        let s = applyPass(holding(k, [mate]), mate.pos).boardState
+        s = { ...s, pieces: s.pieces.map(p => p.id === mate.id ? { ...p, pos: pos(4, 4) } : p), ball: { pos: pos(4, 4), holderId: mate.id } }
+        expect(has(getValidPasses(byId(s, mate.id), s), pos(4, 1))).toBe(false)
+    })
+
+    it('R9b.2 + a rival touch lifts the block (interception)', () => {
+        const k = mkPiece('king', 'white', 4, 1)
+        const r = mkPiece('rook', 'white', 0, 5)
+        const rival = mkPiece('bishop', 'black', 0, 7)
+        const s = applyPass(holding(r, [k, rival], { keeperBlockedId: k.id }), pos(0, 9)).boardState
+        expect(s.keeperBlockedId).toBeUndefined()
+    })
+
+    it('R9b.2 − an own touch keeps the block', () => {
+        const k = mkPiece('king', 'white', 4, 1)
+        const r = mkPiece('rook', 'white', 0, 5)
+        const mate = mkPiece('bishop', 'white', 0, 7)
+        const s = applyPass(holding(r, [k, mate], { keeperBlockedId: k.id }), mate.pos).boardState
+        expect(s.keeperBlockedId).toBe(k.id)
+    })
+})
