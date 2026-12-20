@@ -28,3 +28,6 @@ export * from './bot-engine'
 
 // Bot turn expansion: a bot's action plan → the board states of its turn
 export * from './bot-turn'
+
+// The canonical equality of boards (player, ledger, reconciliation)
+export * from './canonical-board'

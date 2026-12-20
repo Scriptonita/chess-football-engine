@@ -323,6 +323,30 @@ Returns every position along the straight line from `from` to `to`, **including*
 
 ---
 
+### Board equality (0.8.3)
+
+```ts
+import { canonicalBoardState, sameBoardState } from '@scriptonita/chess-football-engine'
+```
+
+#### `canonicalBoardState(state)`
+
+The canonical projection of a board, as a string: pieces sorted by id
+(`[id, type, side, x, y, moved]`, plus `'passed'` while the piece's pass is current),
+the ball, the score, the side on turn, the action points, the turn number and the
+king's obligation. `moveHistory` is left out: its event times change when a turn is
+replayed. Two clients agree on it whatever the key order of their objects.
+
+It is the one equality the turn player, the match ledger and the reconciliation with
+a server copy use. It moved here unchanged from the webapp, so every stored hash
+stays the same; hash it (SHA-256) where a digest is needed.
+
+#### `sameBoardState(a, b)`
+
+`canonicalBoardState(a) === canonicalBoardState(b)`.
+
+---
+
 ### Notation
 
 ```ts
