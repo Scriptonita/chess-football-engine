@@ -5,7 +5,7 @@
 // engine bug, leftovers after a forced end are not), so the reasons live here
 // and `playBotTurn` simply drops them.
 
-import { getValidMoves, getValidPasses, checkGoal } from './game-logic'
+import { getValidMoves, getValidPasses, checkGoal, hasPassedThisTurn } from './game-logic'
 import { applyMove, applyPass, applyEndTurn } from './game-engine'
 import type { BoardState, Position, Side } from './types/game'
 import type { BotAction, BotScript } from './types/bot'
@@ -15,6 +15,7 @@ export type DiscardReason =
     | 'not_own_piece'
     | 'already_moved'
     | 'not_ball_holder'
+    | 'already_passed'
     | 'illegal_destination'
 
 /**
@@ -84,6 +85,7 @@ export function runBotTurn(
         } else {
             const holder = state.pieces.find((p) => p.id === state.ball.holderId && p.side === side)
             if (!holder || (action.pieceId && action.pieceId !== holder.id)) { discard('not_ball_holder'); continue }
+            if (hasPassedThisTurn(holder, state)) { discard('already_passed'); continue }
             if (!getValidPasses(holder, state).some((m) => samePos(m, to))) { discard('illegal_destination'); continue }
             const r = applyPass(state, to, clock())
             state = r.boardState

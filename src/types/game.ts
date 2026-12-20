@@ -13,6 +13,12 @@ export interface Piece {
     side: Side
     pos: Position
     hasMovedThisTurn: boolean
+    /**
+     * Turn number in which this piece last passed or shot. It only counts while it
+     * equals the board's `turnNumber`; missing or stale means the pass is available.
+     * Read it through `hasPassedThisTurn`, never directly.
+     */
+    passUsedOnTurn?: number
 }
 
 export interface Ball {

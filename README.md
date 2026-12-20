@@ -66,6 +66,7 @@ interface Piece {
   side: Side
   pos: Position
   hasMovedThisTurn: boolean
+  passUsedOnTurn?: number // turn in which it last passed or shot; read it with hasPassedThisTurn
 }
 ```
 
@@ -150,7 +151,7 @@ interface BotScript {
 
 ```ts
 import {
-  getValidMoves, getValidPasses, checkGoal,
+  getValidMoves, getValidPasses, hasPassedThisTurn, checkGoal,
   isInOwnArea, isInEnemyArea, getAreaForSide,
   WHITE_AREA, BLACK_AREA,
 } from '@scriptonita/chess-football-engine'
@@ -211,7 +212,15 @@ Returns all positions the piece can legally move to, according to Chess.Football
 function getValidPasses(piece: Piece, boardState: BoardState): Position[]
 ```
 
-Returns all squares the ball holder can pass to. Passes fly over all pieces — blocking is not checked here (interceptions are resolved inside `applyPass`). The keeper-blocked rule is applied: a keeper with `keeperBlockedId` cannot receive passes until an opponent touches the ball.
+Returns all squares the ball holder can pass to. Passes fly over all pieces — blocking is not checked here (interceptions are resolved inside `applyPass`). The keeper-blocked rule is applied: a keeper with `keeperBlockedId` cannot receive passes until an opponent touches the ball. A piece that has already passed or shot this turn gets no destinations: each piece has one move and one pass per turn, and regaining the ball does not restore them.
+
+#### `hasPassedThisTurn(piece, boardState)`
+
+```ts
+function hasPassedThisTurn(piece: Piece, boardState: BoardState): boolean
+```
+
+True if `piece` has used its pass (or shot) in the current turn. The engine records it in `passUsedOnTurn` and only counts it while it equals `boardState.turnNumber`, so a missing or stale value means the pass is available and older saved boards load unchanged. Clients read the allowance through this predicate, never the field.
 
 #### `checkGoal(boardState)`
 
@@ -293,6 +302,7 @@ Passes the ball from the current holder toward `to`. Handles:
 - **Interception** — if any other rival piece is the first on the path, it picks up the ball and the turn ends.
 - **Normal pass** — ball lands at `to`; if a teammate is there they become the new holder.
 - **King release rule** — when the King passes the ball, `keeperBlockedId` is set so the King cannot receive it back until the opponent touches it.
+- **One pass per piece** — the passer's allowance is recorded. If the holder has already passed this turn, the board is returned unchanged with `goalScored: false`.
 
 #### `applyEndTurn(boardState, at?)`
 
@@ -300,7 +310,7 @@ Passes the ball from the current holder toward `to`. Handles:
 function applyEndTurn(boardState: BoardState, at?: number): BoardState
 ```
 
-Manually ends the current side's turn. Resets `actionPoints` to `maxActionPoints` (default 5), increments `turnNumber`, resets `hasMovedThisTurn` on all pieces, and enforces the King possession penalty if applicable.
+Manually ends the current side's turn. Resets `actionPoints` to `maxActionPoints` (default 5), increments `turnNumber`, resets `hasMovedThisTurn` and the pass allowance on all pieces, and enforces the King possession penalty if applicable.
 
 #### `getPath(from, to)`
 

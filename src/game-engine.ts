@@ -1,5 +1,5 @@
 import { BoardState, Piece, Ball, Position, Side, MoveHistoryEntry, MoveHistoryType } from './types/game'
-import { isInEnemyArea } from './game-logic'
+import { isInEnemyArea, hasPassedThisTurn } from './game-logic'
 
 // ─────────────────────────────────────────────────────────
 // Internal helpers
@@ -90,8 +90,13 @@ function nextSide(side: Side): Side {
     return side === 'white' ? 'black' : 'white'
 }
 
+/** Starts every piece's allowances afresh: one move and one pass for the new turn. */
 function resetPieceFlags(pieces: Piece[]): Piece[] {
-    return pieces.map(p => ({ ...p, hasMovedThisTurn: false }))
+    return pieces.map(p => {
+        const next: Piece = { ...p, hasMovedThisTurn: false }
+        delete next.passUsedOnTurn
+        return next
+    })
 }
 
 type OffsideResult = {
@@ -311,10 +316,15 @@ export type PassResult = {
 /**
  * Applies a ball pass to the board state. Supply `at` to replay the same event time.
  * Handles goal detection (ball hits rival king), interception, and forced turn end.
- * Does NOT validate that the pass is legal — call getValidPasses first.
+ * Does NOT validate the destination — call getValidPasses first. A holder that has
+ * already passed this turn is the one check made here: the board is returned
+ * unchanged, because a second pass by the same piece can decide a match.
  */
 export function applyPass(boardState: BoardState, to: Position, at = Date.now()): PassResult {
     const holder = boardState.pieces.find(p => p.id === boardState.ball.holderId)!
+    if (holder && hasPassedThisTurn(holder, boardState)) {
+        return { boardState, forcedTurnEnd: false, goalScored: false }
+    }
     let ball: Ball = { ...boardState.ball }
     let forcedTurnEnd = false
     let goalScored = false
@@ -372,17 +382,19 @@ export function applyPass(boardState: BoardState, to: Position, at = Date.now())
     const nextAP = forcedTurnEnd ? 0 : boardState.actionPoints - 1
     const isTurnOver = nextAP === 0
     const nextTurn = isTurnOver ? nextSide(boardState.turn) : boardState.turn
+    const turnNumber = boardState.turnNumber ?? 1
+    const piecesAfterPass = boardState.pieces.map(p =>
+        p.id === holder.id ? { ...p, passUsedOnTurn: turnNumber } : p)
 
     // ── King turn-end flags ───────────────────────────────
     const kingFlags = isTurnOver
-        ? computeKingTurnEndFlags(kingMustRelease, keeperBlockedId, boardState.turn, boardState.pieces, ball)
+        ? computeKingTurnEndFlags(kingMustRelease, keeperBlockedId, boardState.turn, piecesAfterPass, ball)
         : { ball, kingMustRelease, keeperBlockedId }
 
     let lastMoveType: MoveHistoryType = 'pass'
     if (goalScored) lastMoveType = 'goal'
     else if (forcedTurnEnd) lastMoveType = 'interception'
 
-    const turnNumber = boardState.turnNumber ?? 1
     const historyEntry: MoveHistoryEntry = {
         type: lastMoveType,
         pieceType: holder.type,
@@ -394,7 +406,7 @@ export function applyPass(boardState: BoardState, to: Position, at = Date.now())
     }
 
     const offside = isTurnOver
-        ? applyOffsideAtTurnEnd(boardState.turn, boardState.pieces, kingFlags.ball, turnNumber, kingFlags.keeperBlockedId, at)
+        ? applyOffsideAtTurnEnd(boardState.turn, piecesAfterPass, kingFlags.ball, turnNumber, kingFlags.keeperBlockedId, at)
         : { ball: kingFlags.ball, offsidePieceId: null, entry: null, keeperBlockedId: kingFlags.keeperBlockedId }
 
     let moveHistory = appendHistory(boardState.moveHistory, historyEntry)
@@ -410,8 +422,8 @@ export function applyPass(boardState: BoardState, to: Position, at = Date.now())
             turn: nextTurn,
             turnNumber: isTurnOver ? turnNumber + 1 : turnNumber,
             pieces: isTurnOver
-                ? resetPieceFlags(boardState.pieces)
-                : boardState.pieces,
+                ? resetPieceFlags(piecesAfterPass)
+                : piecesAfterPass,
             kingMustRelease: kingFlags.kingMustRelease,
             keeperBlockedId: offside.keeperBlockedId,
             lastMove: offside.entry
