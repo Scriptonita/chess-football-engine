@@ -347,6 +347,30 @@ stays the same; hash it (SHA-256) where a digest is needed.
 
 ---
 
+### Replaying a history (0.8.3)
+
+```ts
+import { replayHistory } from '@scriptonita/chess-football-engine'
+```
+
+#### `replayHistory(board, events, turnNumber)`
+
+```ts
+function replayHistory(
+  board: BoardState, events: readonly MoveHistoryEntry[], turnNumber: number,
+): { states: BoardState[]; closedByEndTurn: boolean } | null
+```
+
+Turns the `moveHistory` entries that followed `board` back into the board each action
+left, so a client that only received the result can show the whole turn. `turnNumber` is
+the turn of the board they lead to: ending a turn records no event. The shape is
+`playBotTurn`'s, ready for the same turn player.
+
+Returns `null` when the events cannot have happened on that board. A result still has to
+be compared with the authority's board (`sameBoardState`) before it is shown.
+
+---
+
 ### Notation
 
 ```ts
