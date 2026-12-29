@@ -21,6 +21,18 @@ export function isInEnemyArea(pos: Position, side: Side): boolean {
 }
 
 // ─────────────────────────────────────────────────────────
+// Per-turn allowances
+// ─────────────────────────────────────────────────────────
+
+/**
+ * True if `piece` has already passed (or shot) in the current turn of `boardState`.
+ * Each piece has one pass per turn; regaining the ball does not restore it.
+ */
+export function hasPassedThisTurn(piece: Piece, boardState: BoardState): boolean {
+    return piece.passUsedOnTurn !== undefined && piece.passUsedOnTurn === (boardState.turnNumber ?? 1)
+}
+
+// ─────────────────────────────────────────────────────────
 // getValidMoves
 // ─────────────────────────────────────────────────────────
 
@@ -159,6 +171,7 @@ export const getValidMoves = (piece: Piece, boardState: BoardState): Position[] 
 
 export const getValidPasses = (piece: Piece, boardState: BoardState): Position[] => {
     const moves: Position[] = []
+    if (hasPassedThisTurn(piece, boardState)) return moves
     const { x, y } = piece.pos
 
     const isValidCoord = (pos: Position) => {

@@ -14,7 +14,7 @@
 //   • SOFTMAX selection with a seeded RNG gives non-deterministic but principled play
 //     (same position, different seed → different move; fixed seed → reproducible).
 
-import { getValidMoves, getValidPasses } from './game-logic'
+import { getValidMoves, getValidPasses, hasPassedThisTurn } from './game-logic'
 import { applyMove, applyPass, applyEndTurn } from './game-engine'
 import type { BoardState, Piece, Position, Side } from './types/game'
 import type { BotAction, BotScript } from './types/bot'
@@ -514,8 +514,8 @@ interface Node  { state: BoardState; actions: BotAction[]; score: number }
  */
 function stateKey(s: BoardState): string {
   let k = s.turn === 'white' ? 'w' : 'b'
-  for (const p of s.pieces) k += `|${p.pos.x},${p.pos.y}${p.hasMovedThisTurn ? 'm' : ''}`
-  // The flags change what the position allows (a blocked keeper cannot be fed, a
+  for (const p of s.pieces) k += `|${p.pos.x},${p.pos.y}${p.hasMovedThisTurn ? 'm' : ''}${hasPassedThisTurn(p, s) ? 'p' : ''}`
+  // The flags (and who has already passed) change what the position allows (a blocked keeper cannot be fed, a
   // warned king loses the ball), so equal squares with different flags are different.
   return `${k}#${s.ball.pos.x},${s.ball.pos.y},${s.ball.holderId ?? '-'}#${s.actionPoints}#${s.keeperBlockedId ?? ''},${s.kingMustRelease ?? ''}`
 }

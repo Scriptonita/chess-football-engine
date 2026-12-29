@@ -66,6 +66,7 @@ interface Piece {
   side: Side
   pos: Position
   hasMovedThisTurn: boolean
+  passUsedOnTurn?: number // turn in which it last passed or shot; read it with hasPassedThisTurn
 }
 ```
 
@@ -150,7 +151,7 @@ interface BotScript {
 
 ```ts
 import {
-  getValidMoves, getValidPasses, checkGoal,
+  getValidMoves, getValidPasses, hasPassedThisTurn, checkGoal,
   isInOwnArea, isInEnemyArea, getAreaForSide,
   WHITE_AREA, BLACK_AREA,
 } from '@scriptonita/chess-football-engine'
@@ -211,7 +212,15 @@ Returns all positions the piece can legally move to, according to Chess.Football
 function getValidPasses(piece: Piece, boardState: BoardState): Position[]
 ```
 
-Returns all squares the ball holder can pass to. Passes fly over all pieces — blocking is not checked here (interceptions are resolved inside `applyPass`). The keeper-blocked rule is applied: a keeper with `keeperBlockedId` cannot receive passes until an opponent touches the ball.
+Returns all squares the ball holder can pass to. Passes fly over all pieces — blocking is not checked here (interceptions are resolved inside `applyPass`). The keeper-blocked rule is applied: a keeper with `keeperBlockedId` cannot receive passes until an opponent touches the ball. A piece that has already passed or shot this turn gets no destinations: each piece has one move and one pass per turn, and regaining the ball does not restore them.
+
+#### `hasPassedThisTurn(piece, boardState)`
+
+```ts
+function hasPassedThisTurn(piece: Piece, boardState: BoardState): boolean
+```
+
+True if `piece` has used its pass (or shot) in the current turn. The engine records it in `passUsedOnTurn` and only counts it while it equals `boardState.turnNumber`, so a missing or stale value means the pass is available and older saved boards load unchanged. Clients read the allowance through this predicate, never the field.
 
 #### `checkGoal(boardState)`
 
@@ -254,7 +263,7 @@ callers can omit the timestamp for `Date.now()`. A manual end turn that does
 not create an offside retains the previous `lastMove`. Persisted boards keep
 their existing `lastMove` and `moveHistory` shapes.
 
-> These functions do **not** validate legality. Always call `getValidMoves` / `getValidPasses` first and only pass legal targets.
+> These functions do **not** validate destinations. Always call `getValidMoves` / `getValidPasses` first and only pass legal targets. The one check made here is the pass allowance: `applyPass` refuses a second pass by the same piece (see `rejected`).
 
 #### `applyMove(boardState, pieceId, to, at?)`
 
@@ -284,6 +293,7 @@ type PassResult = {
   boardState: BoardState
   forcedTurnEnd: boolean  // true when the pass was intercepted or a goal was scored
   goalScored: boolean
+  rejected?: 'no_holder' | 'already_passed' // set when the board is returned unchanged
 }
 ```
 
@@ -293,6 +303,7 @@ Passes the ball from the current holder toward `to`. Handles:
 - **Interception** — if any other rival piece is the first on the path, it picks up the ball and the turn ends.
 - **Normal pass** — ball lands at `to`; if a teammate is there they become the new holder.
 - **King release rule** — when the King passes the ball, `keeperBlockedId` is set so the King cannot receive it back until the opponent touches it.
+- **One pass per piece** — the passer's allowance is recorded. If nobody holds the ball, or the holder has already passed this turn, the board is returned unchanged and `rejected` says why.
 
 #### `applyEndTurn(boardState, at?)`
 
@@ -300,7 +311,7 @@ Passes the ball from the current holder toward `to`. Handles:
 function applyEndTurn(boardState: BoardState, at?: number): BoardState
 ```
 
-Manually ends the current side's turn. Resets `actionPoints` to `maxActionPoints` (default 5), increments `turnNumber`, resets `hasMovedThisTurn` on all pieces, and enforces the King possession penalty if applicable.
+Manually ends the current side's turn. Resets `actionPoints` to `maxActionPoints` (default 5), increments `turnNumber`, resets `hasMovedThisTurn` and the pass allowance on all pieces, and enforces the King possession penalty if applicable.
 
 #### `getPath(from, to)`
 
@@ -309,6 +320,54 @@ function getPath(from: Position, to: Position): Position[]
 ```
 
 Returns every position along the straight line from `from` to `to`, **including** `to` and **excluding** `from`. Used internally by `applyPass` and ball-capture logic.
+
+---
+
+### Board equality (0.8.3)
+
+```ts
+import { canonicalBoardState, sameBoardState } from '@scriptonita/chess-football-engine'
+```
+
+#### `canonicalBoardState(state)`
+
+The canonical projection of a board, as a string: pieces sorted by id
+(`[id, type, side, x, y, moved]`, plus `'passed'` while the piece's pass is current),
+the ball, the score, the side on turn, the action points, the turn number and the
+king's obligation. `moveHistory` is left out: its event times change when a turn is
+replayed. Two clients agree on it whatever the key order of their objects.
+
+It is the one equality the turn player, the match ledger and the reconciliation with
+a server copy use. It moved here unchanged from the webapp, so every stored hash
+stays the same; hash it (SHA-256) where a digest is needed.
+
+#### `sameBoardState(a, b)`
+
+`canonicalBoardState(a) === canonicalBoardState(b)`.
+
+---
+
+### Replaying a history (0.8.3)
+
+```ts
+import { replayHistory } from '@scriptonita/chess-football-engine'
+```
+
+#### `replayHistory(board, events, turnNumber)`
+
+```ts
+function replayHistory(
+  board: BoardState, events: readonly MoveHistoryEntry[], turnNumber: number,
+): { states: BoardState[]; closedByEndTurn: boolean } | null
+```
+
+Turns the `moveHistory` entries that followed `board` back into the board each action
+left, so a client that only received the result can show the whole turn. `turnNumber` is
+the turn of the board they lead to: ending a turn records no event. The shape is
+`playBotTurn`'s, ready for the same turn player.
+
+Returns `null` when the events cannot have happened on that board. A result still has to
+be compared with the authority's board (`sameBoardState`) before it is shown.
 
 ---
 
@@ -388,7 +447,7 @@ canonical and stable. `getBotById(id)` resolves the starter bot or any roster bo
 
 Runs one bot turn and returns `{ states, closedByEndTurn, goalScored }`: the board
 after each applied action. Illegal actions are dropped (`applyMove` / `applyPass` do
-not validate), the turn is cut on a goal or a forced turn end, and it is ended if it
+not validate destinations), the turn is cut on a goal or a forced turn end, and it is ended if it
 is still the bot's once the plan runs out. `closedByEndTurn` tells a replay that the
 last state is a bare end-of-turn with nothing to show. A request on the other
 side's turn returns an empty `states` array and leaves the board untouched.
