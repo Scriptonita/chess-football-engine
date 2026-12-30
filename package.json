@@ -31,6 +31,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
     "simulate": "tsx scripts/simulate.ts",
     "train": "tsx scripts/train.ts",
     "selfplay:bench": "tsx scripts/self-play/benchmark.ts",
@@ -40,6 +41,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@vitest/coverage-v8": "^4.1.8",
     "eslint": "^10.16.0",
     "tsup": "^8.5.0",
     "tsx": "^4.22.4",
