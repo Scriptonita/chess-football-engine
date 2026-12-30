@@ -151,7 +151,7 @@ interface BotScript {
 
 ```ts
 import {
-  getValidMoves, getValidPasses, hasPassedThisTurn, checkGoal,
+  getValidMoves, getValidPasses, hasPassedThisTurn, tackleDisplacement, checkGoal,
   isInOwnArea, isInEnemyArea, getAreaForSide,
   WHITE_AREA, BLACK_AREA,
 } from '@scriptonita/chess-football-engine'
@@ -204,7 +204,11 @@ Returns all positions the piece can legally move to, according to Chess.Football
 - **Bishop** — any number of squares diagonally.
 - **Knight** — standard L-shaped jumps, ignores pieces in between.
 - No piece (except King) can enter its own penalty area.
-- A piece can move to an opponent's square **only** if that opponent holds the ball and there is an adjacent empty square to displace them to (tackle).
+- A piece can move to an opponent's square **only** if that opponent holds the ball and there is an orthogonally adjacent empty square, outside their own area, to displace them to (tackle). The square the tackler leaves counts as empty, also only outside that area.
+
+#### `tackleDisplacement(boardState, carrier, tacklerId)`
+
+Returns the square a tackle pushes `carrier` to: the first empty one to its right, left, up or down (up is towards row 12 for both sides) outside its own area. Returns `undefined` when there is none, and then the tackle is illegal. Kings cannot be tackled.
 
 #### `getValidPasses(piece, boardState)`
 
@@ -280,7 +284,7 @@ Moves a piece to `to`. Handles:
 
 - **Ball conduction** — if the piece holds the ball it moves with it.
 - **Ball capture** — linear pieces that cross the ball's square pick it up; knights pick it up by landing on it.
-- **Tackle** — if `to` is occupied by an opponent who holds the ball, the ball is stolen and the opponent is displaced to an adjacent empty square.
+- **Tackle** — if `to` is occupied by an opponent who holds the ball, the ball is stolen and the opponent is displaced to the square `tackleDisplacement` gives: the first empty one to its right, left, up or down that is not in its own area.
 - **AP management** — decrements `actionPoints`; ends the turn and switches `turn` when AP reaches 0.
 - **King possession penalty** — if the King ends a turn still holding the ball a first time, `kingMustRelease` is set for the next turn; on the second consecutive offence the ball is auto-released.
 

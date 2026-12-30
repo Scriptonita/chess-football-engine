@@ -1,5 +1,5 @@
 import { BoardState, Piece, Ball, Position, Side, MoveHistoryEntry, MoveHistoryType } from './types/game'
-import { isInEnemyArea, hasPassedThisTurn } from './game-logic'
+import { isInEnemyArea, hasPassedThisTurn, tackleDisplacement } from './game-logic'
 
 // ─────────────────────────────────────────────────────────
 // Internal helpers
@@ -178,7 +178,8 @@ export type MoveResult = {
 /**
  * Applies a piece move to the board state. Supply `at` to replay the same event time.
  * Handles tackles, ball capture on path, and ball conduction.
- * Does NOT validate that the move is legal — call getValidMoves first.
+ * Does NOT validate that the move is legal — call getValidMoves first. An illegal tackle, with
+ * nowhere to push the carrier, would leave both pieces on the same square.
  */
 export function applyMove(boardState: BoardState, pieceId: string, to: Position, at = Date.now()): MoveResult {
     const piece = boardState.pieces.find(p => p.id === pieceId)!
@@ -191,19 +192,10 @@ export function applyMove(boardState: BoardState, pieceId: string, to: Position,
         p => p.pos.x === to.x && p.pos.y === to.y && p.side !== piece.side
     )
 
-    let rivalNewPos: Position | null = null
+    let rivalNewPos: Position | undefined
     if (rivalAtDest && ball.holderId === rivalAtDest.id) {
         moveType = 'tackle'
-        // Find first adjacent empty square for displaced rival
-        const neighbors: Position[] = [
-            { x: to.x + 1, y: to.y },
-            { x: to.x - 1, y: to.y },
-            { x: to.x, y: to.y + 1 },
-            { x: to.x, y: to.y - 1 },
-        ].filter(n => n.x >= 0 && n.x < 9 && n.y >= 0 && n.y < 12)
-         .filter(n => !boardState.pieces.some(p => p.pos.x === n.x && p.pos.y === n.y && p.id !== pieceId))
-
-        if (neighbors.length > 0) rivalNewPos = neighbors[0]
+        rivalNewPos = tackleDisplacement(boardState, rivalAtDest, pieceId)
         ball = { holderId: piece.id, pos: to }
 
         // Tackler touched ball as opponent of blocked keeper → unblock keeper

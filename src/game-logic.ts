@@ -33,6 +33,30 @@ export function hasPassedThisTurn(piece: Piece, boardState: BoardState): boolean
 }
 
 // ─────────────────────────────────────────────────────────
+// Tackle displacement
+// ─────────────────────────────────────────────────────────
+
+/**
+ * Where a tackle by `tacklerId` pushes `carrier`: the first free square to its right, left,
+ * up or down, in that order. The square the tackler leaves counts as free; the carrier's own
+ * area, where only its king may stand, does not. Undefined when there is none: the tackle is
+ * illegal. Not meant for a king: it cannot be tackled.
+ */
+export function tackleDisplacement(boardState: BoardState, carrier: Piece, tacklerId: string): Position | undefined {
+    const { x, y } = carrier.pos
+    return [
+        { x: x + 1, y },
+        { x: x - 1, y },
+        { x, y: y + 1 },
+        { x, y: y - 1 },
+    ].find(n =>
+        n.x >= 0 && n.x < 9 && n.y >= 0 && n.y < 12
+        && !isInOwnArea(n, carrier.side)
+        && !boardState.pieces.some(p => p.id !== tacklerId && p.pos.x === n.x && p.pos.y === n.y)
+    )
+}
+
+// ─────────────────────────────────────────────────────────
 // getValidMoves
 // ─────────────────────────────────────────────────────────
 
@@ -64,20 +88,6 @@ export const getValidMoves = (piece: Piece, boardState: BoardState): Position[] 
         return !isInOwnArea(dest, piece.side)
     }
 
-    // Returns true if the ball holder at `ballHolderPos` has at least one free adjacent
-    // square to be displaced to, counting the attacker's current square as free.
-    const canDisplace = (ballHolderPos: Position): boolean => {
-        return [
-            { x: ballHolderPos.x + 1, y: ballHolderPos.y },
-            { x: ballHolderPos.x - 1, y: ballHolderPos.y },
-            { x: ballHolderPos.x,     y: ballHolderPos.y + 1 },
-            { x: ballHolderPos.x,     y: ballHolderPos.y - 1 },
-        ].filter(n => n.x >= 0 && n.x < 9 && n.y >= 0 && n.y < 12)
-         .some(n => !boardState.pieces.some(p =>
-             p.pos.x === n.x && p.pos.y === n.y && p.id !== piece.id
-         ))
-    }
-
     // Combined destination check (excluding area constraint, which is separate)
     const isValidDest = (dest: Position): boolean => {
         if (isRivalKingSquare(dest)) return false
@@ -85,7 +95,7 @@ export const getValidMoves = (piece: Piece, boardState: BoardState): Position[] 
         if (!pieceAt) return true
         if (pieceAt.side === piece.side) return false
         // Tackle: can only move to opponent square if they hold the ball and can be displaced
-        if (boardState.ball.holderId === pieceAt.id) return canDisplace(pieceAt.pos)
+        if (boardState.ball.holderId === pieceAt.id) return !!tackleDisplacement(boardState, pieceAt, piece.id)
         return false
     }
 

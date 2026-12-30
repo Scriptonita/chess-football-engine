@@ -4,7 +4,6 @@
  * - AP penalty triggered by king's own move (not just teammate moves)
  * - Auto-release when no adjacent empty square (ball stays at king's position)
  * - keeperBlockedId updated correctly when king passes again
- * - kingMustRelease cleared when king no longer holds ball (via tackle)
  * - Full multi-turn scenario with both kings
  */
 import { describe, it, expect } from 'vitest'
@@ -89,36 +88,6 @@ describe('keeperBlockedId — overwritten by new king pass', () => {
         // King receives ball back somehow (not via blocked path), now passes again
         const { boardState } = applyPass(state, pos(4, 2))
         expect(boardState.keeperBlockedId).toBe(king.id)
-    })
-})
-
-// ─────────────────────────────────────────────────────────
-// kingMustRelease — cleared when king loses ball via tackle
-// ─────────────────────────────────────────────────────────
-describe('kingMustRelease — cleared when king ball is tackled away', () => {
-    it('kingMustRelease clears at white turn-end once white king no longer holds ball', () => {
-        const king = mkPiece('king', 'white', 4, 0)
-        const blackRook = mkPiece('rook', 'black', 3, 0)
-        const state = mkBoard({
-            pieces: [king, blackRook],
-            ball: { pos: pos(4, 0), holderId: king.id },
-            turn: 'black',
-            kingMustRelease: 'white',
-        })
-        // Black rook tackles white king → takes ball, white king displaced
-        const { boardState: afterTackle } = applyMove(state, blackRook.id, pos(4, 0))
-        expect(afterTackle.ball.holderId).toBe(blackRook.id)
-        // Warning persists until white's own turn ends (computeKingTurnEndFlags only runs on departing side)
-        expect(afterTackle.kingMustRelease).toBe('white')
-
-        // Black ends its turn → now it's white's turn
-        const afterBlackEnd = applyEndTurn(afterTackle)
-        expect(afterBlackEnd.turn).toBe('white')
-        // White's warning is still active (computed on black's departure above)
-
-        // White ends turn without holding ball → warning finally clears
-        const afterWhiteEnd = applyEndTurn({ ...afterBlackEnd, turn: 'white' })
-        expect(afterWhiteEnd.kingMustRelease).toBeUndefined()
     })
 })
 
