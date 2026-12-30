@@ -378,28 +378,87 @@ describe('§5 · the ball', () => {
         expect(has(getValidMoves(n, s), pos(4, 5))).toBe(false)
     })
 
-    it('R5.4 − observed (OPT-17, pending decision): a tackle can push the carrier into its own area', () => {
-        // White knight with the ball on D3; E3, C3 and D4 taken; the black queen tackles.
+    it('R5.4 − no tackle when the only free square is in the carrier\'s own area', () => {
+        // White knight with the ball on D3; E3, C3 and D4 taken, D2 is in its area.
         const carrier = mkPiece('knight', 'white', 3, 2)
         const walls = [mkPiece('rook', 'white', 4, 2), mkPiece('rook', 'white', 2, 2), mkPiece('bishop', 'white', 3, 3)]
         const q = mkPiece('queen', 'black', 6, 5)
         const s = mkBoard({ pieces: [carrier, ...walls, q], ball: { pos: carrier.pos, holderId: carrier.id }, turn: 'black' })
-        expect(has(getValidMoves(q, s), pos(3, 2))).toBe(true)
-        const after = applyMove(s, q.id, pos(3, 2)).boardState
-        expect(byId(after, carrier.id).pos).toEqual(pos(3, 1))
-        expect(isInOwnArea(pos(3, 1), 'white')).toBe(true)
+        expect(has(getValidMoves(q, s), pos(3, 2))).toBe(false)
+        // Any other square freed makes it legal again, and that is where the carrier goes.
+        for (const wall of walls) {
+            const freed = { ...s, pieces: s.pieces.filter(p => p.id !== wall.id) }
+            expect(has(getValidMoves(q, freed), pos(3, 2)), wall.type).toBe(true)
+            expect(byId(applyMove(freed, q.id, pos(3, 2)).boardState, carrier.id).pos).toEqual(wall.pos)
+        }
     })
 
-    it('R5.4 − observed (OPT-17, D1 + D7): a black carrier needs only two blocked squares to land in its area', () => {
+    it('R5.4 − no tackle on a black carrier either, when only its own area is free', () => {
+        // D10 with E10, C10 and D9 taken: only D11, in the black area, is left.
+        const carrier = mkPiece('knight', 'black', 3, 9)
+        const walls = [mkPiece('rook', 'black', 4, 9), mkPiece('rook', 'black', 2, 9), mkPiece('bishop', 'black', 3, 8)]
+        const q = mkPiece('queen', 'white', 6, 6)
+        const s = mkBoard({ pieces: [carrier, ...walls, q], ball: { pos: carrier.pos, holderId: carrier.id } })
+        expect(has(getValidMoves(q, s), pos(3, 9))).toBe(false)
+    })
+
+    it('R5.4 − the square the tackler has just left is not free either when it is in the carrier\'s own area', () => {
+        const carrier = mkPiece('knight', 'black', 3, 9)
+        const walls = [mkPiece('rook', 'black', 4, 9), mkPiece('rook', 'black', 2, 9), mkPiece('bishop', 'black', 3, 8)]
+        const q = mkPiece('queen', 'white', 3, 10)                  // D11, in the black area
+        const s = mkBoard({ pieces: [carrier, ...walls, q], ball: { pos: carrier.pos, holderId: carrier.id } })
+        expect(has(getValidMoves(q, s), pos(3, 9))).toBe(false)
+        // Mirror: white carrier on D3, black queen coming from D2.
+        const white = mkPiece('knight', 'white', 3, 2)
+        const whiteWalls = [mkPiece('rook', 'white', 4, 2), mkPiece('rook', 'white', 2, 2), mkPiece('bishop', 'white', 3, 3)]
+        const bq = mkPiece('queen', 'black', 3, 1)
+        const m = mkBoard({ pieces: [white, ...whiteWalls, bq], ball: { pos: white.pos, holderId: white.id }, turn: 'black' })
+        expect(has(getValidMoves(bq, m), pos(3, 2))).toBe(false)
+    })
+
+    it('R5.4 + a black carrier with E10 and C10 taken skips its own area and goes down', () => {
         // "Up" is row + 1 for both sides, so for black it points at its own area.
         const carrier = mkPiece('knight', 'black', 3, 9)            // D10
         const walls = [mkPiece('rook', 'black', 4, 9), mkPiece('rook', 'black', 2, 9)]
         const q = mkPiece('queen', 'white', 3, 5)
         const s = mkBoard({ pieces: [carrier, ...walls, q], ball: { pos: carrier.pos, holderId: carrier.id } })
         expect(has(getValidMoves(q, s), pos(3, 9))).toBe(true)
-        const after = applyMove(s, q.id, pos(3, 9)).boardState
-        expect(byId(after, carrier.id).pos).toEqual(pos(3, 10))
-        expect(isInOwnArea(pos(3, 10), 'black')).toBe(true)
+        expect(byId(applyMove(s, q.id, pos(3, 9)).boardState, carrier.id).pos).toEqual(pos(3, 8))
+    })
+
+    it('R5.4 + the rival area is no obstacle: a carrier can be pushed into it', () => {
+        const carrier = mkPiece('knight', 'white', 3, 9)            // D10, next to the black area
+        const walls = [mkPiece('rook', 'black', 4, 9), mkPiece('rook', 'black', 2, 9)]
+        const q = mkPiece('queen', 'black', 3, 5)
+        const s = mkBoard({ pieces: [carrier, ...walls, q], ball: { pos: carrier.pos, holderId: carrier.id }, turn: 'black' })
+        expect(has(getValidMoves(q, s), pos(3, 9))).toBe(true)
+        expect(byId(applyMove(s, q.id, pos(3, 9)).boardState, carrier.id).pos).toEqual(pos(3, 10))
+    })
+
+    it('R5.4 + every tackle offered leaves the carrier on a free square outside its own area, and none is missing', () => {
+        // Every square a carrier can stand on, both sides, with every set of taken neighbours.
+        const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const
+        let offered = 0
+        for (const side of ['white', 'black'] as const) for (let x = 0; x < 9; x++) for (let y = 0; y < 12; y++) {
+            if (isInOwnArea(pos(x, y), side)) continue
+            const inside = sides.map(([dx, dy]) => pos(x + dx, y + dy)).filter(n => n.x >= 0 && n.x < 9 && n.y >= 0 && n.y < 12)
+            const jump = [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]].map(([dx, dy]) => pos(x + dx, y + dy))
+                .find(n => n.x >= 0 && n.x < 9 && n.y >= 0 && n.y < 12)!
+            for (let taken = 0; taken < 1 << inside.length; taken++) {
+                const carrier = mkPiece('bishop', side, x, y)
+                const tackler = mkPiece('knight', side === 'white' ? 'black' : 'white', jump.x, jump.y)
+                const walls = inside.filter((_, i) => taken & (1 << i)).map(n => mkPiece('rook', side, n.x, n.y))
+                const s = mkBoard({ pieces: [carrier, tackler, ...walls], ball: { pos: carrier.pos, holderId: carrier.id }, turn: tackler.side })
+                const open = inside.filter((n, i) => !(taken & (1 << i)) && !isInOwnArea(n, side))
+                // A tackler never enters its own area, whatever the carrier has around.
+                const legal = open.length > 0 && !isInOwnArea(carrier.pos, tackler.side)
+                expect(has(getValidMoves(tackler, s), carrier.pos), `${side} ${x},${y} ${taken}`).toBe(legal)
+                if (!legal) continue
+                offered++
+                expect(byId(applyMove(s, tackler.id, carrier.pos).boardState, carrier.id).pos).toEqual(open[0])
+            }
+        }
+        expect(offered).toBe(2142)
     })
 
     it('R5.4 − observed (D10): applyMove does not gate a tackle with no free square; callers use getValidMoves', () => {

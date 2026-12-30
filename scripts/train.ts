@@ -189,7 +189,7 @@ function classifyInvalidMove(state: BoardState, action: BotAction, aiSide: Side)
     if (piece.type !== 'king' && isInOwnArea(to, aiSide)) return 'pieza no-rey intentando entrar en su PROPIA área'
     if (!matchesMovePattern(piece, to)) return `destino no sigue el patrón de movimiento de ${piece.type}`
     if (occ && occ.side !== aiSide && state.ball.holderId !== occ.id) return 'mover sobre rival SIN balón (no es tackle válido)'
-    if (occ && occ.side !== aiSide && state.ball.holderId === occ.id) return 'tackle imposible: portador sin ortogonal libre para desplazarlo'
+    if (occ && occ.side !== aiSide && state.ball.holderId === occ.id) return 'tackle imposible: portador sin ortogonal libre fuera de su área para desplazarlo'
     if (piece.type !== 'knight') return 'trayectoria bloqueada por otra pieza (los moves NO saltan)'
     return 'otro motivo'
 }
